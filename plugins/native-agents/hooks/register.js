@@ -1,5 +1,6 @@
 const nodeFor=root=>root.startsWith('/')?'node':'node.exe'
 const speedLabels={inherit:'沿用 Codex 設定',default:'Standard',fast:'Fast',ultrafast:'Ultrafast'}
+const speedTip='請務必在每個新會話設定 Codex 速度。標準速度請輸入 /codex-speed default。只輸入 /codex-speed 可查詢支援的加速選項。'
 function speedList(registered,speed){
   const entries=Array.from(registered.values()).filter(entry=>!google(entry.route))
   const lines=['Codex 速度 · '+speedLabels[speed]]
@@ -8,6 +9,7 @@ function speedList(registered,speed){
     lines.push(speedLabels[level]+' · '+(labels.join('、')||'目前目錄無可用型號'))
   }
   lines.push('/codex-speed fast | ultrafast | default | inherit')
+  lines.push('default 選擇標準速度，inherit 沿用 Codex 設定。只查詢不會改變速度。')
   lines.push('只套用於本會話後續的 Codex 回合。加速可能消耗更多額度，受帳號與政策限制。')
   return {text:lines.join('\n'),isTextDisplayOnly:true}
 }
@@ -219,8 +221,11 @@ async function readLine($,state){
 }
 async function authorizeProject($,grant,cwd,state){
   const one='允許這一次',session='本會話允許這個專案'
+  // Fold one reminder into the existing consent prompt, even on parallel launches.
+  const reminder=grant.speedReminder?'\n'+speedTip+' 本次沿用 Codex 設定，加速可能消耗更多額度。':''
+  grant.speedReminder=false
   const task=state?'\n任務：'+JSON.stringify(state.prompt.slice(0,1000))+(state.prompt.length>1000?'（已截短）':''):'\n適用於本會話接下來交辦的所有 GPT 子代理。'
-  const question='專案：'+JSON.stringify(cwd)+
+  const question='專案：'+JSON.stringify(cwd)+reminder+
     '\nCodex 可執行命令、讀寫專案，操作結果會送往 OpenAI。沙箱已允許的操作可直接執行，需額外權限時由 OpenAI 審核，可能允許沙箱外操作。Claude 不逐項審核。'+task+
     '\n交給 '+(state?state.model:'Codex')+' 及 OpenAI Auto-review？'
   let answer
@@ -336,7 +341,7 @@ export function register(on){
   const spawns=new Map(),children=new Map()
   const bindings=new Map(),parked=new Map()
   const started=new Map(),diagnostics=[]
-  const grant={cwd:null,gemini:null}
+  const grant={cwd:null,gemini:null,speedReminder:true}
   const registered=new Map(),offers=new Map(),notes=[]
   on('ui.render',{component:'AgentRow'},($,e,next)=>{
     const p=e.props
@@ -356,6 +361,7 @@ export function register(on){
   })
   on('session.start',async ($,e,next)=>{
     speed='inherit'
+    grant.speedReminder=true
     registered.clear()
     offers.clear()
     grant.cwd=null
@@ -378,6 +384,7 @@ export function register(on){
     if(['fast','ultrafast'].includes(value)&&!Array.from(registered.values()).some(m=>m.speeds.includes(value)))
       return {text:'目前目錄沒有支援 '+speedLabels[value]+' 的 Codex 型號，未變更速度。',isTextDisplayOnly:true}
     speed=value
+    grant.speedReminder=false
     return speedList(registered,speed)
   })
   on('command.run',{command:'all-agents'},async $=>catalog($,registered,offers,notes))
@@ -421,9 +428,10 @@ export function register(on){
       (s.stage==='等待 agy 操作授權'?s.stage:s.preview||s.stage)+(s.noticeFailed?'（子代理通知未送達）':''))
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+catalogLabel(item)+(aliases[name]?'（'+aliases[name]+'）':'')+' · 推理 '+effortList(item))
-    return {text:['0.13.1 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    return {text:['0.13.2 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
-      'Codex 速度 · '+speedLabels[speed],
+      'Codex 速度 · '+speedLabels[speed]+'（/codex-speed）',
+      ...(grant.speedReminder&&Array.from(registered.values()).some(m=>!google(m.route))?[speedTip]:[]),
       'Gemini 使用 agy 原生權限。'+(grant.gemini?'本會話已授權 '+grant.gemini.cwd+' · '+grant.gemini.mode:'尚未記住專案授權。'),
       names.length?'執行中：'+names.join('、'):'目前沒有執行中的外部子代理。',
       ...(idle.length?['可續跑：'+idle.join('、')]:[]),

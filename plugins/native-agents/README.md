@@ -1,4 +1,9 @@
-# Native Extern Subagent 0.13.1 · Claude 原生子代理
+# Native Extern Subagent 0.13.2 · Claude 原生子代理
+
+> [!IMPORTANT]
+> **每個新會話第一次派工給 Codex 前，請務必先設定速度。** 使用標準速度請輸入 `/codex-speed default`。未指定時會沿用 Codex 原本的設定，可能已開啟加速。
+>
+> 單獨輸入 `/codex-speed` 只會查詢。需要加速時，先確認模型支援，再用 `/codex-speed fast` 或 `/codex-speed ultrafast`。加速可能消耗更多額度。要明確選擇沿用原設定，請輸入 `/codex-speed inherit`。
 
 ### Linux 與 WSL 2 設定
 
@@ -38,7 +43,7 @@ Codex 連續 15 分鐘未收到回合事件時會停止等候。長時間沒有�
 
 `/codex-speed` 查看目前設定及各速度支援的型號。用 `/codex-speed fast` 或 `/codex-speed ultrafast` 選擇速度。用 `/codex-speed default` 明確使用標準速度，或用 `/codex-speed inherit` 恢復初始行為，沿用 Codex 設定。
 
-只影響本會話下一個 Codex 任務與續跑回合，不更改正在執行的回合、Claude、Gemini、推理強度或全域設定。加速可能消耗更多額度。外掛依目錄與管理政策檢查可用性，透過 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的 `serviceTierForTurn` 提出要求。若型號不支援，請改用其他速度。回覆顯示「已請求」不保證實際延遲或計費。
+設定適用於本會話後續的 Codex 任務與續跑回合，不更改正在執行的回合、Claude、Gemini、推理強度或全域設定。加速可能消耗更多額度。外掛依目錄與管理政策檢查可用性，透過 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的 `serviceTierForTurn` 提出要求。若型號不支援，請改用其他速度。回覆顯示「已請求」不保證實際延遲或計費。
 
 ### 登入與常見警告
 
@@ -88,6 +93,8 @@ Claude 的計畫模式、禁止詢問模式或無法確認權限時，不能啟�
 /plugin install native-extern-subagent@cuffuuguu-plugins
 /reload-plugins
 ```
+
+首次派工給 Codex 前，請在主對話設定速度。要使用標準速度，請輸入 `/codex-speed default`。每次開新會話都要重新選擇。
 
 ### 查詢子代理
 

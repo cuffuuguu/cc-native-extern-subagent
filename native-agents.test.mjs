@@ -87,7 +87,7 @@ function fixture(real=false){
   }
   const step=e=>hooks['turn.step']($,e,async function*(){yield {kind:'text',text:'native'}})
   const collect=async e=>{const out=[];for await(const chunk of step(e))out.push(chunk);return out}
-  return {hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store,testProject,notices}
+  return {restart:()=>hooks['session.start']($,{},e=>e),hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store,testProject,notices}
 }
 const luna='native-extern-subagent:gpt-luna',helium='native-extern-subagent:gemini-helium'
 test('Effort comes only from the provider catalog and the native Agent options',()=>{
@@ -202,6 +202,38 @@ test('A final-only answer does not generate a progress notice',async()=>{
   f.queue.set(1,[{kind:'ready'},{kind:'text',text:'42'},{kind:'messageEnd',phase:'final_answer'},{kind:'activity',text:'tool count'},{kind:'done'}])
   assert.equal(handback(await f.collect(e)),'42')
   assert.equal(f.notices.length,0)
+})
+test('Remind once in the existing Codex authorization, without setting a speed or prompting agy',async()=>{
+  const f=fixture()
+  const status=async()=> (await f.run('native-extern-subagent',{args:'status'})).text
+  assert.match(await status(),/請務必.*\/codex-speed default/)
+  const select=args=>f.run('codex-speed',{args,origin:{kind:'composer'}})
+  await select('')
+  await select('ultrafast') // not supported in this catalog
+  const run=async(id,type)=>{
+    const e=await f.start(id,type,'test')
+    f.queue.set(f.opened.length+1,[{kind:'text',text:'ok'},{kind:'done'}])
+    await f.collect(e)
+    await f.run('turn.complete',e)
+  }
+  await run('g',helium)
+  await run('a',luna)
+  await run('b',luna)
+  assert.deepEqual(f.questions.map(q=>q.includes('/codex-speed default')),[false,true,false])
+  assert.ok(f.sent.every(m=>m.speed===undefined))
+  await f.restart()
+  assert.match(await status(),/請務必/)
+})
+for(const speed of ['default','inherit'])test('Explicit '+speed+' suppresses the first Codex speed reminder',async()=>{
+  const f=fixture()
+  await f.run('codex-speed',{args:speed,origin:{kind:'composer'}})
+  const e=await f.start('a',luna,'test')
+  f.queue.set(1,[{kind:'text',text:'ok'},{kind:'done'}])
+  await f.collect(e)
+  assert.equal(f.questions.length,1)
+  assert.doesNotMatch(f.questions[0],/\/codex-speed/)
+  assert.doesNotMatch((await f.run('native-extern-subagent')).text,/請務必/)
+  assert.equal(f.sent[0].speed,speed==='inherit'?undefined:'default')
 })
 test('Speed is an opt-in Codex-only per-turn choice. Active turns and agy keep their settings',async()=>{
   const f=fixture()

@@ -2,7 +2,12 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows + Linux · Experimental · v0.13.1 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.13.2 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+
+> [!IMPORTANT]
+> **Set Codex speed before your first Codex task in every new Claude session.** For standard speed, enter `/codex-speed default`. Without a selection, the plugin inherits your Codex settings, which may already enable acceleration.
+>
+> `/codex-speed` alone only lists supported options. Choose `/codex-speed fast` or `/codex-speed ultrafast` only if supported and intended. Acceleration may use more of your allowance. To explicitly keep your Codex settings, enter `/codex-speed inherit`.
 
 This repository is a community Claude Code plugin marketplace. It is independent of Anthropic, OpenAI and Google.
 
@@ -93,6 +98,8 @@ Run each line separately in a local Claude Code session on Windows or Linux. Dis
 /reload-plugins
 /all-agents
 ```
+
+Before delegating to Codex, [choose your speed](#codex-speed). For standard speed, run `/codex-speed default` in the main chat.
 
 The model catalog depends on your account and client versions. The plugin reads the Codex model cache and calls `agy models` for the Google catalog. It groups Google reasoning variants and prefers low effort when available. Use the exact names shown by `/all-agents`.
 
