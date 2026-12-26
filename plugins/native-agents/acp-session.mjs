@@ -36,7 +36,7 @@ export class GeminiSession{
     })
   }
   async open(){
-    const init=await this.call('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'native-extern-subagent-desktop',version:'0.12.0-beta.1'}})
+    const init=await this.call('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'native-extern-subagent-desktop',version:'0.12.0'}})
     if(init?.protocolVersion!==1)throw Error('此版本的 agy 不支援 ACP v1。')
     const session=await this.call('session/new',{cwd:this.cwd,mcpServers:this.servers})
     if(!session.sessionId)throw Error('無法建立 Antigravity 工作階段。')

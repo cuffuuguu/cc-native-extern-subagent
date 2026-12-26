@@ -1,6 +1,6 @@
-# Native Extern Subagent 0.12.0-beta.1 · Claude 原生子代理
+# Native Extern Subagent 0.12.0 · Claude 原生子代理
 
-### Linux 測試分支
+### Linux 與 WSL 2 設定
 
 支援 Linux 終端裡的 Claude Code CLI，包括 WSL 2 內直接啟動的 Linux CLI。Windows Claude Desktop 的 WSL 工作階段[目前不載入外掛](https://code.claude.com/docs/en/plugins/mods/overview#where-mods-run)。請使用 Linux 端自己的工具與登入，不需複製 Windows 登入資料。
 
@@ -8,13 +8,7 @@
 2. 用 GPT 時，安裝官方 Codex CLI 並透過 `codex login` 登入 ChatGPT。先執行一次 Codex 產生模型快取。外掛讀取絕對路徑 `CODEX_HOME` 或預設 `~/.codex` 下的 `models_cache.json`。依[官方沙箱指南](https://learn.chatgpt.com/docs/sandboxing)安裝發行版的 `bubblewrap`，確認 `codex sandbox -- /usr/bin/true` 成功。
 3. 用 Gemini 時，在支援 glibc 的 Linux 安裝[官方 agy CLI](https://antigravity.google/docs/getting-started/?tab=cli)，使用 `agy login` 和 `agy models` 核對登入與型號。專案授權和 agy 沙箱要求仍適用。
 
-在獨立終端試用此分支，避免同一會話重複載入同名外掛。
-
-```bash
-git clone --branch feature/linux-support --single-branch https://github.com/cuffuuguu/cc-native-extern-subagent.git
-cd cc-native-extern-subagent
-claude --plugin-dir "$PWD/plugins/native-agents"
-```
+Windows 與 Linux 共用下方的市集安裝指令。
 
 已在 Ubuntu 24.04（WSL 2）驗證 Linux 引擎、工具啟動與沙箱。外部模型回覆和速度欄位以模擬通訊測試，未在 Linux 登入真實帳號推論或驗證加速計費。
 
@@ -63,7 +57,9 @@ Claude 的計畫模式、禁止詢問模式或無法確認權限時，不能啟�
 - **Google Gemini**　實際介面適用 [Google Antigravity 條款第 6 條](https://antigravity.google/terms/)。該條明列允許透過支援的介面使用未修改的官方執行環境，包含 ACP 前端及由其他代理系統呼叫其作為子代理。外掛只交辦完整任務及補充指示，由原版 agy 自行處理推論、工具和權限。不得把它改成原始模型反代、在官方執行環境外直接使用其 OAuth 憑證、繞過官方程式或共用、匯集及轉售個人額度。第 4 至 6 條亦涵蓋使用者監督責任、資料用途與服務停權風險。
 - **資料與限制**　只有在可信任且允許分享的專案使用。任務、專案檔案與工具結果可能送至相應供應商，公開回報會回到 Claude。依帳號及設定，資料可能被保存、檢視或用於改進服務。請勿交辦未獲授權的資料或機密，使用前請核對 [Google 隱私權政策](https://policies.google.com/privacy) 及 [OpenAI 隱私權政策](https://openai.com/policies/privacy-policy/)。
 
-下列指令安裝主分支的正式市集版本。若要測試 Linux 和速度切換功能，請使用上方的分支指令。首次安裝前請閱讀下方的專案授權與資料範圍。
+### 安裝外掛
+
+在 Windows 或 Linux 本機 Claude Code 會話中逐行執行。首次安裝前請閱讀下方的專案授權與資料範圍。
 
 ```text
 /plugin marketplace add cuffuuguu/cc-native-extern-subagent

@@ -348,7 +348,7 @@ export function register(on){
     const names=Array.from(children.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+item.label+(aliases[name]?'（'+aliases[name]+'）':''))
-    return {text:['0.12.0-beta.1 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    return {text:['0.12.0 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
       'Codex 速度 · '+speedLabels[speed],
       'Gemini 使用 agy 原生權限。'+(grant.gemini?'本會話已授權 '+grant.gemini.cwd+' · '+grant.gemini.mode:'尚未記住專案授權。'),

@@ -2,13 +2,13 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows + Linux · Experimental · v0.12.0-beta.1 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.12.0 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 This repository is a community Claude Code plugin marketplace. It is independent of Anthropic, OpenAI and Google.
 
-## Linux preview
+## Linux and WSL 2 setup
 
-This branch targets the Claude Code CLI inside Linux, including a Linux terminal in WSL 2. A WSL session opened from the Windows Claude Desktop Code tab [does not load plugins](https://code.claude.com/docs/en/plugins/mods/overview#where-mods-run). Use the Linux editions of the tools. This branch does not read your Windows login or require a Windows desktop app on Linux.
+Run the Claude Code CLI in a Linux terminal, including inside WSL 2. A WSL session opened from the Windows Claude Desktop Code tab [does not load plugins](https://code.claude.com/docs/en/plugins/mods/overview#where-mods-run). Use the Linux editions of the tools. Sign in separately inside Linux.
 
 Install Git, Node.js (tested with v24), [Claude Code](https://code.claude.com/docs/en/setup) and the CLI for each provider you want. Use a trusted PATH that includes `node`, `codex` and/or `agy`. Absolute Linux PATH entries and `~/.local/bin` are searched for providers. Relative paths and WSL drive paths like `/mnt/c/` are excluded from that search.
 
@@ -16,13 +16,7 @@ Install Git, Node.js (tested with v24), [Claude Code](https://code.claude.com/do
 - **Gemini** — install the [official Linux Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) on a supported glibc distribution. Run `agy login` and `agy models`. Workspace access still requires a separate grant and the agy terminal sandbox. Auto depends on the OS and account.
 - **Windows** — the Windows desktop Codex executable and its Windows sandbox checks remain in use.
 
-Try this branch in a separate terminal session before installing anything from a marketplace. Do not enable two copies of the plugin in one session.
-
-```bash
-git clone --branch feature/linux-support --single-branch https://github.com/cuffuuguu/cc-native-extern-subagent.git
-cd cc-native-extern-subagent
-claude --plugin-dir "$PWD/plugins/native-agents"
-```
+See [Install in Claude Code](#install-in-claude-code) for the same marketplace commands on both platforms.
 
 **Validation scope.** Tested the Linux CLI and sandbox startup in Ubuntu 24.04 on WSL 2, with Claude Code 2.1.358, Codex 0.180.0, agy 1.6.4 and Node 24. The Linux tests use simulated provider responses to verify the wire protocol. No signed-in Linux inference or accelerated billing was tested.
 
@@ -65,9 +59,9 @@ Claude sign-in does not sign you into either provider. Only set up the provider 
 
 These messages describe runtime or review status. They do not by themselves indicate an account penalty. Read [Claude's permission modes](https://code.claude.com/docs/en/permission-modes) and the account risks below.
 
-## Stable marketplace installation (main branch)
+## Install in Claude Code
 
-The following installs the stable release from main. For Linux and the new speed selector, use the branch instructions above. Run each line separately in a local Claude Code session. Disable any other installation of this plugin first.
+Run each line separately in a local Claude Code session on Windows or Linux. Disable any other installation of this plugin first.
 
 ```text
 /plugin marketplace add cuffuuguu/cc-native-extern-subagent

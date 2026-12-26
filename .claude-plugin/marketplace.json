@@ -6,7 +6,7 @@
     {
       "name": "native-extern-subagent",
       "source": "./plugins/native-agents",
-      "description": "Delegate tasks to Codex and Google Antigravity from Claude Code's native Agent panel."
+      "description": "Use Codex and Antigravity subagents on Windows and Linux with live steering, session continuity and optional Codex speed controls."
     }
   ]
 }
