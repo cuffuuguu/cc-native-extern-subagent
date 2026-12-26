@@ -6,7 +6,7 @@ export function threadOptions(cwd,model){
     approvalPolicy:'on-request',approvalsReviewer:'auto_review',
     sandbox:'workspace-write',runtimeWorkspaceRoots:[cwd],
     config:{sandbox_workspace_write:{network_access:false,writable_roots:[]}},
-    developerInstructions:'You are an independent Codex subagent. Complete only the delegated task in the selected project. Use your own sandboxed tools. Do not delegate, use other agent CLIs or relay requests to other models. Respect user and project restrictions. Do not repeat denied actions, change approval settings or use another route after a refusal. Keep secrets and private tool output out of your report. Report actual results, changed files, limitations and any failed checks.'
+    developerInstructions:'You are an independent Codex subagent. Complete only the delegated task in the selected project. Use your own sandboxed tools. Do not delegate, use other agent CLIs or relay requests to other models. Respect user and project restrictions. Do not repeat denied actions, change approval settings or use another route after a refusal. Keep secrets and private tool output out of your report. For long tasks, share brief public commentary at meaningful milestones in the user’s language unless the task requests silence or only a final answer. Report actual results, changed files, limitations and any failed checks.'
   }
 }
 function samePath(a,b){
@@ -80,7 +80,7 @@ export function progressTracker(thread,turn,notify){
       if(start)tools++
       const label=item.type==='commandExecution'?'命令':'檔案修改'
       const code=!start&&Number.isInteger(item.exitCode)?' · exit '+item.exitCode:''
-      notify('Codex '+label+' · '+(start?'已提出':phases[item.status]||'結束')+code)
+      notify('Codex '+label+' · '+(start?'已提出':phases[item.status]||'結束')+code,start)
       if(!start&&item.status==='declined')throw Error('Codex 操作遭拒，已停止。')
     }
     if(method==='turn/completed'){

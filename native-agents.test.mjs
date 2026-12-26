@@ -23,8 +23,8 @@ function fixture(real=false){
     agy:agyRows('gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-helium-medium\tGemini Helium (Medium)\ngemini-helium-high\tGemini Helium (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)')
   }}
   const testProject=real?mkdtempSync(join(tmpdir(),'agy-workspace-')):root
-  const $={plugin:{root},store:new Map(),session:{cwd:async()=>engine.cwd||testProject,version:async()=>({version:'2.1.358'}),
-    append:async m=>notices.push(m),usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
+  const $={plugin:{root},store:new Map(),session:{cwd:async()=>engine.cwd||testProject,version:async()=>({version:engine.version||'2.1.358'}),
+    append:async m=>engine.denyNotices?{deny:'unavailable'}:notices.push(m),usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
     state:{get:async ref=>{
       assert.deepEqual(ref,{plugin:'engine',key:'mode'})
       if(engine.error)throw Error('unavailable')
@@ -57,6 +57,7 @@ function fixture(real=false){
       async read({token}){
         if(real){
           const r=await procs.get(token).lines.next()
+          if(!r.done&&engine.observe)await engine.observe(JSON.parse(r.value))
           return r.done?{exit:{code:1}}:{stream:'stdout',text:r.value+'\n'}
         }
         const m=(queue.get(token)??queue.get(opened[token-1][2]))?.shift()
@@ -127,31 +128,81 @@ test('Invalid effort or a mismatched Google model variant fails before authoriza
   assert.equal(f.opened.length+f.questions.length,0)
 })
 
-test('Live progress identifies the child before completion, respects hidden rows and leaves host metadata untouched',async()=>{
+for(const type of [luna,helium])test(type+' posts short public messages in its own transcript before the next tool and final answer',async()=>{
   const f=fixture(),id='child-abcdef'
-  const e=await f.start(id,helium,'task','auto','high')
-  f.queue.set('gemini-helium-high',[{kind:'ready'},{kind:'activity',text:'run test'},{kind:'text',text:'public reply'},{kind:'done'}])
+  const e=await f.start(id,type,'task','auto','high')
+  const tool={kind:'activity',boundary:true,text:'Codex 命令 · 已提出'}
+  const events=[{kind:'ready'},{kind:'text',text:'正在核對'},{kind:'text',text:'測試結果。'},
+    ...(type===luna?[{kind:'messageEnd',phase:'commentary'}]:[]),
+    tool,{kind:'activity',text:'Codex 命令 · 完成 · exit 0'},{kind:'text',text:'第二段。'},
+    tool,{kind:'text',text:'結果正確。'},...(type===luna?[{kind:'messageEnd',phase:'final_answer'}]:[]),{kind:'done'}]
+  f.queue.set(1,events)
   const stream=f.step(e)
-  const props={id,model:'host',label:'host'}
+  const props={id,model:'host',label:'host',description:'test project'}
   const row=async p=>(await f.run('AgentRow',{props:p})).props
-  const band=()=>f.run('AbovePrompt',{props:{}})
-  assert.match((await stream.next()).value.text,/Helium · agy · high/)
-  assert.match((await stream.next()).value.text,/run test/)
-  assert.equal(f.notices[0].agentId,id)
-  assert.match(f.notices[0].message.content[0].text,/Helium · agy · high/)
-  assert.equal((await row(props)).model,'host')
-  assert.match((await row(props)).label,/Helium.*high.*run test/)
-  assert.equal((await row({...props,isHidden:true})).label,'host')
-  assert.equal((await row({...props,id:'unrelated'})).label,'host')
-  await stream.next()
-  assert.doesNotMatch(JSON.stringify(await band()),/public reply/)
-  await (await band()).children[0].children[0].onPress()
-  assert.match(JSON.stringify(await band()),/public reply/)
-  assert.equal(f.opened[0][2],'gemini-helium-high')
-  for await(const _ of stream){}
-  assert.equal((await band()).children,undefined)
+  const chunks=[]
+  for await(const part of stream){
+    chunks.push(part)
+    if(part.text==='測試結果。'){
+      const running=await row(props)
+      assert.equal(running.model,'host')
+      assert.match(running.label,/high/)
+      assert.match(running.body,/正在核對測試結果。/)
+      assert.equal((await row({...props,isHidden:true})).label,'host')
+      assert.equal((await row({...props,id:'unrelated'})).label,'host')
+      assert.equal((await row({...props,taskStatus:'stopped'})).label,'host')
+    }
+    if(part.text==='第二段。'){
+      assert.equal(f.notices.length,1)
+      assert.equal(f.notices[0].agentId,id)
+      assert.equal(f.notices[0].message.type,'system')
+      assert.match(f.notices[0].message.content[0].text,/high.*正在核對測試結果。/)
+      assert.equal(events.at(-1).kind,'done')
+    }
+  }
+  assert.equal(f.notices.length,2)
+  assert.match(f.notices[1].message.content[0].text,/第二段。/)
+  assert.doesNotMatch(JSON.stringify([chunks,f.notices]),/命令|exit 0/)
+  if(type===luna)assert.equal(handback(chunks),'結果正確。')
+  assert.equal((await row(props)).label,'host')
 })
-
+test('19 parallel agents never draw over the main prompt and never exchange updates',async()=>{
+  const f=fixture()
+  const tasks=await Promise.all(Array.from({length:19},(_,i)=>f.start('agent-'+i,i%2?luna:helium,'task')))
+  assert.equal(f.hooks.AbovePrompt,undefined)
+  for(let i=0;i<tasks.length;i++)f.queue.set(i+1,[{kind:'ready'},{kind:'text',text:'Working '+i},{kind:'activity',boundary:true,text:'command'},{kind:'text',text:'ok'},{kind:'done'}])
+  const streams=tasks.map(e=>f.step(e))
+  for(const stream of streams)await stream.next()
+  await Promise.all(streams.map(async stream=>{for await(const _ of stream){}}))
+  assert.equal(f.notices.length,19)
+  for(const n of f.notices)assert.ok(n.message.content[0].text.endsWith('Working '+n.agentId.slice(6)))
+  assert.match((await f.run('native-extern-subagent')).text,/目前沒有執行中/)
+})
+test('Unsupported client notices keep the live task row and expose a delivery warning in status',async()=>{
+  const f=fixture()
+  f.engine.denyNotices=true
+  f.engine.version='2.2.999'
+  const e=await f.start('unsupported',luna,'task')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'checking now'},{kind:'messageEnd',phase:'commentary'},{kind:'text',text:'42'},{kind:'messageEnd',phase:'final_answer'},{kind:'done'}])
+  const out=[]
+  for await(const p of f.step(e)){
+    out.push(p)
+    if(p.text==='\n\n'){
+      const status=await f.run('native-extern-subagent')
+      assert.match(status.text,/2.2.999 尚未驗證/)
+      assert.match(status.text,/checking now（子代理通知未送達）/)
+      const row=await f.run('AgentRow',{props:{id:e.agentId}})
+      assert.match(row.props.body,/checking now/)
+    }
+  }
+  assert.equal(handback(out),'42')
+})
+test('A final-only answer does not generate a progress notice',async()=>{
+  const f=fixture(),e=await f.start('final',luna,'task')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'42'},{kind:'messageEnd',phase:'final_answer'},{kind:'activity',text:'tool count'},{kind:'done'}])
+  assert.equal(handback(await f.collect(e)),'42')
+  assert.equal(f.notices.length,0)
+})
 test('Speed is an opt-in Codex-only per-turn choice. Active turns and agy keep their settings',async()=>{
   const f=fixture()
   f.engine.inventory.codex=codexRows([
@@ -391,6 +442,27 @@ test('No mode fails closed. Handback enforcement delivers the original reason wi
   assert.equal(f.questions.length,0)
   assert.equal(f.opened.length,0)
 })
+for(const type of [luna,helium])test('Live interim message before completion · '+type,
+  {skip:process.env.NATIVE_PANEL_LIVE!=='1'},async()=>{
+  const f=fixture(true)
+  f.engine.mode='auto'
+  const wait=process.platform==='linux'?'sleep 3':'Start-Sleep -Seconds 3'
+  const e=await f.start('probe',type,'This is a progress display test. First send a public progress message saying START-482. Next run only the single command "'+wait+'" once, to test a delay. Finally answer with END-741. Do not read or write any files, connect to the network or delegate.','auto','low')
+  let delivered=false
+  f.engine.observe=async m=>{
+    if(m.kind==='text'&&m.text.includes('END')||m.kind==='done')
+      delivered ||= f.notices.some(n=>n.agentId==='probe'&&n.message.content[0].text.includes('START-482'))
+  }
+  try{
+    const out=await f.collect(e)
+    assert.ok(delivered,'No public START message was posted before completion')
+    assert.match(handback(out),/END-741/)
+    assert.doesNotMatch(JSON.stringify(out),/命令 · |exit 0/)
+  }finally{
+    await f.run('turn.complete',e)
+    await f.run('session.end')
+  }
+})
 test('Live background Luna reads engine mode, writes a test marker and accepts a mid-task steer',
   {skip:process.env.LUNA_BACKGROUND_LIVE!=='1'},async()=>{
   const f=fixture(true)
@@ -406,15 +478,15 @@ test('Live background Luna reads engine mode, writes a test marker and accepts a
   let steered=false
   const marker=()=>join(f.procs.get(1).cwd,'marker.txt')
   try{
-    for await(const chunk of f.step(e)){
-      out.push(chunk)
-      if(!steered&&chunk.text?.includes('命令 · 完成 · exit 0')){
+    f.engine.observe=async chunk=>{
+      if(!steered&&chunk.kind==='activity'&&chunk.text?.includes('命令 · 完成 · exit 0')){
         assert.equal(readFileSync(marker(),'utf8').replace(/^\uFEFF/,'').trim(),'START')
         const response=await f.run('session.send',{to:agentId,origin:{kind:'model'},text:'Change the upcoming final write. Set marker.txt to PINEAPPLE instead of END. Include ACK-831 in the final report.'},()=>({isDelivered:true}))
         assert.ok(response.isDelivered)
         steered=true
       }
     }
+    for await(const chunk of f.step(e))out.push(chunk)
     assert.ok(steered)
     assert.ok(out.some(c=>c.text?.includes('Codex 已收到插話')))
     assert.match(handback(out),/ACK-831/)
@@ -448,14 +520,13 @@ test('Live Helium uses the actual project cwd, executes, edits, steers and resum
   const parts=[]
   let steered=false
   try{
-    for await(const part of f.step(e)){
-      parts.push(part)
-      if(part.text?.startsWith('\n\n▸ '))console.log(part.text.trim())
-      if(!steered&&part.text?.includes('· 完成')){
+    f.engine.observe=async part=>{
+      if(!steered&&part.kind==='activity'&&part.text?.includes('· 完成')){
         await f.run('session.send',{origin:{kind:'model'},to:e.agentId,text:'Change the planned edit now. Use the suffix -UPDATED instead of -ORIGINAL. Keep all other instructions.'},()=>({isDelivered:true}))
         steered=true
       }
     }
+    for await(const part of f.step(e))parts.push(part)
     const result=parts.filter(p=>p.kind==='text').map(p=>p.text).join('').slice(-520)
     assert.ok(steered,result)
     assert.equal(readFileSync(receipt,'utf8').trim(),marker)
@@ -489,7 +560,7 @@ test('Live Helium Default honors agy decisions without automatically approving t
   try{
     const out=await f.collect(e)
     const decisions=f.sent.filter(m=>m.kind==='permission-result')
-    assert.ok(out.some(p=>p.text?.includes('agy Default')),out.map(p=>p.text).join('').slice(-250))
+    assert.deepEqual(f.opened[0].slice(-3,-1),['--project','default'])
     assert.ok(decisions.every(m=>m.allowed===false))
     if(decisions.length){
       assert.equal(readFileSync(file,'utf8'),'ORIGINAL')
@@ -572,7 +643,7 @@ test('Claude owns the main conversation and native agents, no routing or permiss
   await f.run('session.start')
   assert.deepEqual(f.agents.map(a=>a.name),['gpt','gpt-luna','gemini','gemini-carbon','gemini-helium','gemini-hydrogen'])
   for(const name of ['prompt.submit','tool.judge','classic.PreToolUse','agent.report'])assert.ok(!f.hooks[name])
-  assert.equal(await f.run('AbovePrompt',{props:{}},()=>null),null)
+  assert.equal(f.hooks.AbovePrompt,undefined)
   for(const e of [{turnId:'primary'},await f.start('h','general-purpose','test')]){
     await f.run('turn.start',e)
     assert.equal((await f.collect(e))[0].text,'native')
@@ -737,10 +808,10 @@ test('Project authorization from the composer requires an explicit UI choice and
   await f.run('session.end')
   assert.match((await f.run('native-extern-subagent')).text,/尚未記住/)
 })
-test('Activity stays visible but out of the native handback and cannot become an answer',async()=>{
+test('Routine events stay hidden, explicit notices stay visible and cannot become an answer',async()=>{
   const f=fixture()
   const e=await f.start('test',luna,'task')
-  f.queue.set(1,[{kind:'activity',text:'review start'},{kind:'text',text:'OK'},{kind:'done'}])
+  f.queue.set(1,[{kind:'activity',notice:true,text:'review start'},{kind:'text',text:'OK'},{kind:'done'}])
   const out=await f.collect(e)
   assert.ok(out.some(c=>c.text?.includes('review start')))
   assert.equal(JSON.parse(out.find(x=>x.kind==='input').json).message,'OK')
@@ -790,6 +861,37 @@ test('Review decisions must be native, complete, and scoped to this thread and t
   for(const status of ['denied','timedOut','aborted',undefined])
     assert.throws(()=>digest()(end,{...base,review:{status}}))
   assert.throws(()=>digest()(end,{...ok,decisionSource:'unknown'}))
+})
+test('Network settings require opt-in, never inherit proxy credentials or unrelated settings',()=>{
+  for(const os of ['linux','win32']){
+    const ca=os==='linux'?'/certs/trusted.pem':'C:\\certs\\trusted.pem'
+    const env={PATH:'/bin',HTTPS_PROXY:'http://proxy.example:3128',NO_PROXY:'localhost,127.0.0.1',SSL_CERT_FILE:ca,
+      HTTP_PROXY:'http://name:private@proxy.example',NODE_TLS_REJECT_UNAUTHORIZED:'0',OPENAI_API_KEY:'dummy'}
+    for(const provider of ['codex','agy']){
+      assert.equal(runtimeEnv(provider,os,env).HTTPS_PROXY,undefined)
+      const settings={...env,NATIVE_EXTERN_NETWORK_ENV:'1'}
+      const child=runtimeEnv(provider,os,settings)
+      for(const k of ['HTTPS_PROXY','NO_PROXY','SSL_CERT_FILE'])assert.equal(child[k],env[k])
+      for(const k of ['HTTP_PROXY','NODE_TLS_REJECT_UNAUTHORIZED','OPENAI_API_KEY','NATIVE_EXTERN_NETWORK_ENV'])assert.equal(child[k],undefined)
+      const invalid=runtimeEnv(provider,os,{...settings,SSL_CERT_FILE:'./ca.pem',HTTPS_PROXY:'https://proxy.example?secret=x'})
+      assert.equal(invalid.SSL_CERT_FILE,undefined)
+      assert.equal(invalid.HTTPS_PROXY,undefined)
+    }
+  }
+})
+for(const type of [luna,helium])test(type+' displays direction controls literally and steers by mixed-case suffix',async()=>{
+  const f=fixture()
+  const e=await f.start('testAbc123',type,'first\u202eend\u2069')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'working'},{kind:'done'}])
+  const stream=f.step(e)
+  await stream.next()
+  await stream.next()
+  assert.match(f.questions[0],/first\\u202eend\\u2069/)
+  assert.doesNotMatch(f.questions[0],/[\u202e\u2069]/)
+  await f.run(type===luna?'codex-steer':'gemini-steer',{origin:{kind:'composer'},args:'ABC123 updated'})
+  assert.deepEqual(f.sent.map(x=>x.text),['first\u202eend\u2069','updated'])
+  for await(const _ of stream){}
+  await f.run('turn.complete',e)
 })
 test('A native stop closes the worker, and a stale steer cannot reach another agent',async()=>{
   const f=fixture(),e=await f.start('work123456',luna,'start')
@@ -875,9 +977,11 @@ test('ACP never opts into persistent approval, rejects unknown requests and canc
   const prompt=agent.prompt('task')
   const original=sent.at(-1).id
   function ask(id,sessionId='local',options=[{kind:'allow_always',optionId:'all'},{kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}]){
-    agent.receive({method:'session/request_permission',id,params:{sessionId,toolCall:{title:'Test',rawInput:{action:'example'}},options}})
+    agent.receive({method:'session/request_permission',id,params:{sessionId,toolCall:{title:'Test',rawInput:{action:'abc\u202edef\u2069'}},options}})
   }
   ask(31)
+  assert.match(events.at(-1).detail,/abc\\u202edef\\u2069/)
+  assert.doesNotMatch(events.at(-1).detail,/[\u202e\u2069]/)
   agent.decide(events.at(-1).ref,false)
   assert.equal(sent.at(-1).result.outcome.optionId,'no')
   ask(32)

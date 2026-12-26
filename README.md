@@ -2,7 +2,7 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows + Linux · Experimental · v0.13.0 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.13.1 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 This repository is a community Claude Code plugin marketplace. It is independent of Anthropic, OpenAI and Google.
 
@@ -30,11 +30,19 @@ Claude passes `effort` alongside `subagent_type`. The plugin lists only levels s
 
 Codex receives the request through [turn/start](https://learn.chatgpt.com/docs/app-server). Gemini uses the exact variant from `agy models` and checks the model and, where separate, `thought_level` via [ACP](https://antigravity.google/docs/ide/extensions/acp/). Omit effort to preserve the previous defaults. Luna prefers low when listed, other Codex models use Codex settings, and agy prefers low where available. The plugin ignores inherited parent effort. Speed is independent.
 
-## See work in progress
+## Follow a child in Background tasks
 
-While a child is running, click its model name above the main prompt for recent activity and a rolling preview of its public reply. Match parallel tasks by the last six characters of the agent ID. The plugin also labels the background task row and sends occasional system notices to the child transcript. Notices may persist with the conversation. The preview closes when the task ends.
+Open the child's native task in Claude. Its running row previews recent public text. The plugin posts a system notice to that child's transcript when Codex finishes a public commentary message or Gemini moves from a public message to a tool. Long excerpts keep the last 1,800 characters. The plugin leaves the main prompt clear, even with many concurrent tasks. Use `/native-extern-subagent status` to inspect recent public updates on demand.
 
-Claude Desktop controls the built-in **Model** field and can show the host Claude model there. Check the external model, provider and requested effort in the task label and progress display. These labels describe the route requested by the plugin. Some clients buffer the child transcript or hide notices. A provider can be silent between events. The plugin does not show private reasoning, raw terminal output or native diff cards.
+Routine command events, exit codes, raw terminal output and private reasoning stay out of the conversation. Permission prompts, steering acknowledgements and fatal errors remain visible. A final-only answer has no interim text. Some clients buffer transcripts or hide notices, which can persist in history. Check the running row or status command on these clients. Claude controls the built-in **Model** field. It can show the host model. The task title identifies the external route and requested effort.
+
+## Updates and connectivity
+
+Claude handles updates through the marketplace. Wait for active work and any follow-ups to finish before reloading, which closes provider connections. Status warns about untested Claude Code versions. Changes to the Mods interface can require a plugin update.
+
+The Codex bridge stops waiting after 15 minutes without a turn event. A silent build may still time out. Check for partial changes before retrying.
+
+For managed networks, set `NATIVE_EXTERN_NETWORK_ENV=1` in a trusted environment before launching Claude to let both CLIs inherit `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and an absolute `SSL_CERT_FILE` path. Only HTTP(S) proxy origins without credentials, paths or query parameters are accepted. Use only trusted proxies and CA files. Support varies by CLI.
 
 ## Codex speed
 
@@ -127,7 +135,7 @@ During a task, send a follow-up to the same agent ID. After completion, the plug
 | --- | --- |
 | `/all-agents` | List registered types, model names, effort levels and aliases. Unconfirmed built-ins appear separately. |
 | `/native-extern-subagent refresh` | Refresh the provider catalogs. |
-| `/native-extern-subagent status` | Check active and resumable agents, agent ID suffixes and project authorization. |
+| `/native-extern-subagent status` | Check active and resumable agents, recent public updates, ID suffixes and project authorization. |
 | `/codex-steer [suffix] message` | Steer a running Codex task. |
 | `/gemini-steer [suffix] message` | Send an update to a running Antigravity task. |
 | `/native-extern-subagent authorize` | Review and confirm Codex project access in the current session. |
@@ -140,7 +148,7 @@ During a task, send a follow-up to the same agent ID. After completion, the plug
 
 - The task, follow-ups and information gathered by the selected runtime may reach its provider. Claude receives the public response. Keep secrets and unrelated data out of delegated tasks.
 - Codex uses the official [App Server](https://learn.chatgpt.com/docs/app-server) over local stdio. The plugin requires the workspace-write sandbox and [Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review). Operations already permitted can run without an individual review. The reviewer can approve additional access, including operations outside the sandbox. Restrict work to projects you trust.
-- Gemini uses [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) over local stdio. The plugin hands over a complete task and follow-ups. Antigravity handles reasoning, commands, editing and permissions. Project files and tool results may be sent to Google. The panel shows activity summaries and permission requests, not a full audit log or native file diffs.
+- Gemini uses [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) over local stdio. The plugin hands over a complete task and follow-ups. Antigravity handles reasoning, commands, editing and permissions. Project files and tool results may be sent to Google. The panel shows public text and permission requests.
 - The plugin stores model catalog data and agent identity markers locally. It does not run a public inference endpoint or manage OAuth tokens. Use your own accounts and follow each provider's terms.
 - The task title identifies the external model. The host's native model field can still show Claude. Check the actual changes before relying on a report, especially if a review was unavailable.
 

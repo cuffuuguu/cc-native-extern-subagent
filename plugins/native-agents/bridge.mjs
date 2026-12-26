@@ -37,9 +37,9 @@ function fail(message){
   emit({kind:'error',message})
   shutdown()
 }
-function resetTimer(ms=300000){
+function resetTimer(){
   clearTimeout(timer)
-  timer=setTimeout(()=>fail('Codex 等候回應逾時。請檢查登入和額度。'),ms)
+  timer=setTimeout(()=>fail('Codex 已連續 15 分鐘沒有回應事件，已停止等候。長時間編譯、測試或連線中斷都可能造成逾時。請先核對工作區與已完成的操作。'),15*60*1000)
 }
 function send(msg){child.stdin.write(JSON.stringify({jsonrpc:'2.0',...msg})+'\n')}
 function call(method,params){
@@ -77,7 +77,7 @@ function handle(msg){
     if(turn&&turn!==p.turn.id)throw Error('Codex 回合識別不符。')
     if(progress)return
     turn=p.turn.id
-    progress=progressTracker(thread,turn,text=>emit({kind:'activity',text}))
+    progress=progressTracker(thread,turn,(text,boundary)=>emit({kind:'activity',text,boundary}))
     emit({kind:'ready'})
   }
   if(!turn||p.turnId&&p.turnId!==turn)return
@@ -90,7 +90,9 @@ function handle(msg){
     emit({kind:'text',text:p.delta})
   }else if(method==='item/completed' && p.item?.type==='agentMessage'){
     if(!streamed.has(p.item.id)&&p.item.text)emit({kind:'text',text:p.item.text})
-    if(p.item.phase==='commentary')emit({kind:'text',text:'\n\n'})
+    // A boundary belongs to the provider's public message, not to a tool event.
+    emit({kind:'messageEnd',phase:p.item.phase==='commentary'?'commentary':
+      p.item.phase==='final_answer'?'final_answer':'unknown'})
   }else if(method==='turn/completed' && (!turn||turn===p.turn.id)){
     active=false
     clearTimeout(timer)
@@ -113,7 +115,7 @@ async function start(){
   createInterface({input:child.stdout}).on('line',line=>{
     try{handle(JSON.parse(line))}catch(e){fail(e instanceof SyntaxError?'無法解析 Codex 回應。':e.message)}
   })
-  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.13.0'},capabilities:{experimentalApi:true}})
+  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.13.1'},capabilities:{experimentalApi:true}})
   send({method:'initialized'})
   const {account}=await call('account/read',{refreshToken:false})
   if(account?.type!=='chatgpt')throw Error('請先用 ChatGPT 登入 Codex。本外掛不使用 API 金鑰。')
@@ -135,8 +137,8 @@ async function receive(m){
     const expected=turn
     try{
       const ack=await call('turn/steer',{threadId:thread,expectedTurnId:expected,input:[{type:'text',text:m.text}]})
-      if(active&&turn===expected)emit({kind:'activity',text:ack.turnId===expected?'Codex 已收到插話':'Codex 未確認插話'})
-    }catch{if(active&&turn===expected)emit({kind:'activity',text:'Codex 未接受插話'})}
+      if(active&&turn===expected)emit({kind:'activity',notice:true,text:ack.turnId===expected?'Codex 已收到插話':'Codex 未確認插話'})
+    }catch{if(active&&turn===expected)emit({kind:'activity',notice:true,text:'Codex 未接受插話'})}
     return
   }
   if(m.kind==='steer')return

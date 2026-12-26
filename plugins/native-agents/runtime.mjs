@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process'
 import {accessSync,constants,existsSync,statSync} from 'node:fs'
 import {homedir} from 'node:os'
-import {isAbsolute,join,posix} from 'node:path'
+import {isAbsolute,join,posix,win32} from 'node:path'
 
 const common=['PATH','HOME','LANG','TEMP','TMP']
 const windows=['PATHEXT','SYSTEMROOT','COMSPEC','WINDIR','USERPROFILE','HOMEDRIVE','HOMEPATH','USERNAME','USERDOMAIN','LOCALAPPDATA','APPDATA','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','SYSTEMDRIVE','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE']
@@ -12,6 +12,25 @@ export function runtimeEnv(provider,platform=process.platform,env=process.env){
   const keys=new Set([...common,...(platform==='win32'?windows:linux)])
   if(provider==='codex'&&isAbsolute(env.CODEX_HOME||''))keys.add('CODEX_HOME')
   const clean=Object.fromEntries(Object.entries(env).filter(([key])=>keys.has(platform==='win32'?key.toUpperCase():key)))
+  // Networking changes the provider's trust boundary. Only inherit on explicit
+  // opt-in, and never forward a proxy URL with credentials or a query string.
+  if(env.NATIVE_EXTERN_NETWORK_ENV==='1'){
+    for(const [key,value] of Object.entries(env)){
+      const name=key.toUpperCase()
+      if(!['HTTPS_PROXY','HTTP_PROXY','NO_PROXY','SSL_CERT_FILE'].includes(name))continue
+      if(platform==='linux'&&key!==name&&key!==name.toLowerCase())continue
+      if(typeof value!=='string'||!value||/[\x00-\x1f\x7f]/.test(value))continue
+      if(name==='SSL_CERT_FILE'){
+        if(!(platform==='win32'?win32:posix).isAbsolute(value))continue
+      }else if(name==='NO_PROXY'){
+        if(!/^[a-z0-9.,:*_ \[\]\/-]+$/i.test(value))continue
+      }else{
+        if(!/^https?:\/\/[^\/@?#\\\s]+\/?$/i.test(value))continue
+        try{new URL(value)}catch{continue}
+      }
+      clean[key]=value
+    }
+  }
   if(platform==='linux'){
     // Ignore relative PATH entries and WSL's Windows launchers. A relative
     // lookup must not run a file from the delegated project's working tree.

@@ -36,7 +36,7 @@ export class GeminiSession{
     })
   }
   async open(){
-    const init=await this.call('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'native-extern-subagent-desktop',version:'0.13.0'}})
+    const init=await this.call('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'native-extern-subagent-desktop',version:'0.13.1'}})
     if(init?.protocolVersion!==1)throw Error('此版本的 agy 不支援 ACP v1。')
     const session=await this.call('session/new',{cwd:this.cwd,mcpServers:this.servers})
     if(!session.sessionId)throw Error('無法建立 Antigravity 工作階段。')
@@ -111,7 +111,7 @@ export class GeminiSession{
         if(!old.toolCallId||old.status!==u.status&&['completed','failed'].includes(u.status)){
           const label={read:'讀取',edit:'編輯',execute:'命令',search:'搜尋',delete:'刪除',move:'移動',fetch:'擷取'}[t.kind]||'工具'
           const status={completed:'完成',failed:'失敗',in_progress:'執行中'}[t.status]||'已提出'
-          this.emit({kind:'activity',label,status:t.status||'pending',text:'agy '+label+' · '+status})
+          this.emit({kind:'activity',boundary:!old.toolCallId,label,status:t.status||'pending',text:'agy '+label+' · '+status})
         }
         break
       }
@@ -126,10 +126,12 @@ export class GeminiSession{
     const allow=options.find(o=>o.kind==='allow_once')?.optionId
     const reject=options.find(o=>o.kind==='reject_once')?.optionId
     const tool={...this.tools.get(p.toolCall?.toolCallId),...p.toolCall}
+    // Escape direction controls visibly, before applying the prompt size limit.
     const info=JSON.stringify({title:tool.title,kind:tool.kind,locations:tool.locations,input:tool.rawInput,content:tool.content})
+      .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))
     if(!this.running||this.cancelling||!allow||!info||info==='{}'||info.length>6000){
       this.replyPermission(id,null)
-      this.emit({kind:'activity',text:'agy 授權資料不完整、過長或缺少單次選項，已拒絕',status:'failed'})
+      this.emit({kind:'activity',notice:true,text:'agy 授權資料不完整、過長或缺少單次選項，已拒絕',status:'failed'})
       return
     }
     const ref='p'+(++this.serial)

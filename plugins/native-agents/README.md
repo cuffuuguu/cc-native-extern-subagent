@@ -1,4 +1,4 @@
-# Native Extern Subagent 0.13.0 · Claude 原生子代理
+# Native Extern Subagent 0.13.1 · Claude 原生子代理
 
 ### Linux 與 WSL 2 設定
 
@@ -20,11 +20,19 @@ Claude 在每次派工的 [Agent 工具](https://code.claude.com/docs/en/sub-age
 
 GPT 的等級透過 [Codex turn/start](https://learn.chatgpt.com/docs/app-server) 傳送。Gemini 選用 `agy models` 列出的完整型號，透過 [ACP](https://antigravity.google/docs/ide/extensions/acp/) 核對模型與可獨立設定的 `thought_level`。未指定時，Luna 和 agy 在有 low 時優先使用 low，其他 GPT 模型沿用 Codex 設定。外掛不套用主對話繼承的推理強度。GPT 速度可另外調整。
 
-### 查看即時進度
+### 在子代理裡看進度
 
-任務執行中，點主對話輸入框上方的外部模型名稱，展開最近活動與公開回覆摘錄。平行任務可用代理 ID 末六碼區分。任務結束時預覽會收起。外掛也會更新背景任務列，並在子代理對話中間隔加入系統通知，這些通知可能隨對話保留。
+打開 Claude 的「背景任務」，選擇要看的子代理。執行中的任務列會預覽該代理最近的公開文字。Codex 結束一段公開進度訊息時，或 Gemini 已說明進度並開始使用工具時，外掛會立即把那段話以系統通知送到該子代理對話。長段落只預覽末尾 1,800 個字元。主對話輸入框上方不再顯示代理清單。也可按需輸入 `/native-extern-subagent status` 查看各代理最近的公開文字。
 
-Claude 桌面版詳細頁的「模型」由宿主控制，仍可能顯示主代理的 Claude 型號。請看任務標題和進度列中的外部型號、來源及指定強度。這些是外掛要求的設定。部分客戶端可能延後顯示子代理對話或隱藏通知。供應商未送出事件時，進度會停留在上一筆。外掛不顯示私密推理、完整命令輸出或原生檔案差異卡。
+外掛不顯示例行命令、結束碼、原始命令輸出或私密推理。授權請求、插話確認和導致任務停止的錯誤仍會顯示。模型只給最終答案時，中途沒有文字可顯示。通知可能隨對話保留。部分客戶端會延後顯示子代理對話或隱藏系統通知，這時可看背景任務列或查詢狀態。詳細頁的「模型」欄由 Claude 控制，仍可能顯示主代理型號。外掛要求的外部模型、來源與指定強度以任務標題為準。
+
+### 更新與連線設定
+
+外掛透過 Claude 自訂市集更新，不會自行下載程式。建議等所有工作及續跑結束再更新，重載會切斷外部連線。Claude Code 的 Mods 介面可能隨版本變動。狀態指令會提示尚未測試的版本。這只是相容性提醒，無法自動修正上游介面變更。
+
+Codex 連續 15 分鐘未收到回合事件時會停止等候。長時間沒有輸出的建置也可能觸發逾時，請先核對工作區再決定是否重跑。
+
+需要公司網路設定時，可在啟動 Claude 前於受信任的環境中設定 `NATIVE_EXTERN_NETWORK_ENV=1`。外掛才會允許兩個 CLI 繼承 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY` 和絕對路徑的 `SSL_CERT_FILE`。只接受不含帳密、路徑或查詢參數的 HTTP(S) 代理網址。請先確認你信任代理與憑證來源。實際支援依各 CLI 而定。
 
 ### Codex 速度
 
@@ -114,7 +122,7 @@ Claude 保留原生 Agent 派工和回報流程。GPT 子代理經官方 [Codex 
 3. 使用 `workspace-write`、`on-request` 與 `auto_review`。預設限制工具連網。沙箱和規則已允許的操作通常直接執行，超出範圍的請求可由 [OpenAI Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review) 核准，包括沙箱外操作。核准不代表操作一定安全。外掛不自動回答人工核准請求。若設定不符、操作遭拒或審核逾時，任務停止，已執行的變更不會自動復原。
 4. 若背景子代理無法顯示授權視窗，可從本機主對話輸入 `/native-extern-subagent authorize`，手動確認本會話的專案授權。此指令不啟動模型。`/native-extern-subagent forget` 清除後續任務的會話授權。要中止當前工作，請在 Claude 原生面板停止該子代理。
 
-面板以文字顯示工具類別、執行狀態和收到的審核事件，不重建 Bash 工具卡或檔案差異卡。「已啟用」只表示工作階段的設定通過檢查。「已核准」才表示收到一次正式核准。Claude 自身仍可能顯示派工、回報或安全分類器警告。
+外掛仍會核對審核事件，無法確認必要的核准時會停止。沙箱內的操作可能不經個別審核。Claude 自身仍可能顯示派工、回報或安全分類器警告。
 
 ### 讓 Claude 辨認與呼叫子代理
 
@@ -165,8 +173,8 @@ native-extern-subagent:gemini-helium 計算 23×31，只回 G=數字。
 
 外掛只交給外部工具該子代理的任務和指向它的補充，結果回到 Claude。Claude 撰寫的交辦文字本身也可能包含專案內容，請勿交辦機密資料。
 
-- GPT 由已登入 ChatGPT 的 Windows Codex 桌面版隨附程式或 Linux Codex CLI 處理。每個新代理獨立建立工作階段，續跑沿用同一條連線。工具摘要以外的原始命令輸出不由外掛直接轉發，模型的公開回覆仍可能引用內容。
-- Gemini 使用原版 [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) 和 Google 登入。外掛將目前目錄傳給官方 CLI 及 ACP 會話，請求終端沙箱。目錄與沙箱不保證所有檔案都完全隔離，專案設定及 hooks 也可能影響執行。Claude 不逐項審查 agy 的工具。面板顯示工具類別和進度，沒有完整的指令輸出或原生差異卡。其他 Google 代管的非 Gemini 模型仍使用空白暫存目錄。
+- GPT 由已登入 ChatGPT 的 Windows Codex 桌面版隨附程式或 Linux Codex CLI 處理。每個新代理獨立建立工作階段，續跑沿用同一條連線。原始命令輸出不由外掛直接轉發，模型的公開回覆仍可能引用內容。
+- Gemini 使用原版 [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) 和 Google 登入。外掛將目前目錄傳給官方 CLI 及 ACP 會話，請求終端沙箱。目錄與沙箱不保證所有檔案都完全隔離，專案設定及 hooks 也可能影響執行。Claude 不逐項審查 agy 的工具。面板顯示公開文字和授權請求，沒有完整的指令輸出或原生差異卡。其他 Google 代管的非 Gemini 模型仍使用空白暫存目錄。
 
 ### 本機安裝與驗證
 
@@ -176,4 +184,4 @@ Windows 使用者請安裝 Node.js，確認 Claude 的 PATH 能找到 `node.exe`
 
 可在空白暫存工作區用 `node test-codex-review.mjs --live` 驗證讀寫與插話。加上 `--review` 改為測試單一輸出文字命令的額外權限審核。兩種測試各使用一次真實 Codex 回合。
 
-另可設定 `LUNA_BACKGROUND_LIVE=1` 或 `GEMINI_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，測試真實插話與續跑。`AGY_WORKSPACE_LIVE=1` 測試 Helium 在暫存專案執行命令、修改既有檔案、插話及續跑，`AGY_PERMISSION_LIVE=1` 則測試 Default 模式。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證派工與回報流程。
+設定 `NATIVE_PANEL_LIVE=1` 可用兩家 CLI 各測一次中途回報，消耗訂閱額度，測試端模擬 Claude 的顯示介面。另可設定 `LUNA_BACKGROUND_LIVE=1` 或 `GEMINI_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，測試真實插話與續跑。`AGY_WORKSPACE_LIVE=1` 測試 Helium 在暫存專案執行命令、修改既有檔案、插話及續跑，`AGY_PERMISSION_LIVE=1` 則測試 Default 模式。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證派工與回報流程。

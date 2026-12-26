@@ -36,37 +36,44 @@ async function resolveMode($,state){
 }
 const aliases={'gpt-luna':'luna6 / Luna 6 / Luna / GPT Luna','gemini-helium':'helium / Gemini Helium'}
 const namespace='native-extern-subagent:'
-const shortText=(value,limit)=>String(value||'').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(-limit)
+const shortText=(value,limit)=>String(value||'').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(-limit)
+function permissionText(text){
+  return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))
+}
 function redraw($){
   try{$.ui.invalidate('ui.render')}catch{}
 }
-function showProgress($,state,stage,delta){
+function stage($,state,text){
+  state.stage=text
+  redraw($)
+}
+// Draw only public model text, never tool arguments, stdout or private reasoning.
+function preview($,state,text){
+  const first=!state.partial
+  state.partial=(state.partial+text).slice(-1800)
+  state.preview=shortText(state.partial,160)
   const now=Date.now()
-  if(delta){
-    // Only public agent message deltas. Never render private reasoning,
-    // command arguments, permission payloads or raw command output.
-    state.preview=(state.preview+delta).slice(-1200)
-    state.stage='正在回覆'
-    if(state.lastDraw&&now-state.lastDraw<250&&!state.firstDelta)return
-    state.firstDelta=false
-  }else{
-    state.stage=shortText(stage,150)
-    if(state.recent.at(-1)!==state.stage)state.recent.push(state.stage)
-    if(state.recent.length>6)state.recent.shift()
-  }
+  if(!first&&now-state.lastDraw<400)return
   state.lastDraw=now
   redraw($)
 }
-async function progressNotice($,state,detail,force=false){
-  const now=Date.now()
-  if(!force&&(state.notices>=24||now-state.lastNotice<3000))return
-  state.lastNotice=now
-  state.notices++
+async function childNotice($,state,text){
+  if(!state.agentId||state.closed||state.finished||!text.trim())return
   try{
-    await $.session.append({agentId:state.agentId,message:{type:'system',content:[
-      {type:'text',text:'外部執行 · '+state.title+' ｜ '+shortText(detail,140)}
+    const result=await $.session.append({agentId:state.agentId,message:{type:'system',content:[
+      {type:'text',text:state.title+' ｜ '+permissionText(text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,' '))}
     ]}})
-  }catch{} // Some surfaces cannot append to a background transcript.
+    if(result?.deny)state.noticeFailed=true
+  }catch{state.noticeFailed=true}
+}
+async function publishMessage($,state){
+  const text=state.partial.trim()
+  state.partial=''
+  if(!text||!state.live)return
+  // No timer: even a short message just before a long tool call must land now.
+  state.preview=shortText(text,160)
+  redraw($)
+  await childNotice($,state,text)
 }
 const levels=['low','medium','high','xhigh','max']
 const agyBase=id=>id.replace(/-(none|low|medium|high|xhigh|max)$/,'')
@@ -130,6 +137,10 @@ function agentDescription(name,model,provider){
 async function loadAgents($,registered,notes,refresh){
   let cache,inventory={}
   notes.length=0
+  try{
+    const {version}=await $.session.version()
+    if(version&&!builtinsByVersion[version])notes.push('Claude Code '+shortText(version,32)+' 尚未驗證相容性。若派工或顯示異常，請附上此版本回報。')
+  }catch{}
   try{cache=await $.store.get('agy-catalog-v2')}catch{}
   const cached=!refresh&&Array.isArray(cache?.rows)&&cache.rows.length&&Date.now()-cache.time<3600000
   try{
@@ -213,7 +224,7 @@ async function authorizeProject($,grant,cwd,state){
     '\nCodex 可執行命令、讀寫專案，操作結果會送往 OpenAI。沙箱已允許的操作可直接執行，需額外權限時由 OpenAI 審核，可能允許沙箱外操作。Claude 不逐項審核。'+task+
     '\n交給 '+(state?state.model:'Codex')+' 及 OpenAI Auto-review？'
   let answer
-  try{answer=await $.ui.ask(question,state?['拒絕',one,session]:['拒絕',session])}
+  try{answer=await $.ui.ask(permissionText(question),state?['拒絕',one,session]:['拒絕',session])}
   catch{throw Error('無法顯示授權視窗。請在本機 Claude 主對話使用 /native-extern-subagent authorize。')}
   if(answer!==session&&!(state&&answer===one))throw Error('未取得 Codex 專案授權，沒有啟動。')
   if(cwd!==await $.session.cwd()||state?.closed)throw Error('工作目錄或任務已變更。')
@@ -230,7 +241,7 @@ async function authorizeGemini($,grant,cwd,state){
     '\nDefault 遵循 agy 權限規則。Auto 可核准編輯及安全命令。兩者都可能要求單次確認。'+task+
     '\n要允許 Gemini 使用此專案嗎？'
   let answer
-  try{answer=await $.ui.ask(question,options)}
+  try{answer=await $.ui.ask(permissionText(question),options)}
   catch{throw Error('無法顯示 Gemini 授權視窗。請在本機主對話使用 /native-extern-subagent authorize gemini。')}
   if(!options.includes(answer)||answer==='拒絕')throw Error('沒有取得 Gemini 專案授權，未啟動 agy。')
   if(cwd!==await $.session.cwd()||state?.closed)throw Error('工作目錄或任務已變更。')
@@ -316,7 +327,7 @@ async function previousType($,id){
   }catch{}
 }
 async function askOnce($,question){
-  try{return await $.ui.ask(question,['拒絕','允許這一次'])==='允許這一次'}catch{return false}
+  try{return await $.ui.ask(permissionText(question),['拒絕','允許這一次'])==='允許這一次'}catch{return false}
 }
 
 export function register(on){
@@ -327,37 +338,15 @@ export function register(on){
   const started=new Map(),diagnostics=[]
   const grant={cwd:null,gemini:null}
   const registered=new Map(),offers=new Map(),notes=[]
-  let expanded=null
   on('ui.render',{component:'AgentRow'},($,e,next)=>{
     const p=e.props
     const state=children.get(p.id)
-    if(!state||p.isHidden)return next(e)
+    if(!state||p.isHidden||state.closed||state.finished||
+       ['stopped','failed','completed','cancelled'].includes(p.taskStatus))return next(e)
     const task=String(p.description||'').split(' ｜ ').at(-1)
-    const label=state.title+' · '+p.id.slice(-6)+' ｜ '+state.stage+(task?' · '+shortText(task,70):'')
-    return next({...e,props:{...p,label,body:label}})
-  })
-  on('ui.render',{component:'AbovePrompt'},($,e,next)=>{
-    const active=Array.from(children.values()).filter(s=>!s.closed&&!s.finished)
-    if(!active.length||e.props?.hasSurvey)return next(e)
-    const {Box,Text,Button}=$.ui.resolve(e)
-    const lines=[]
-    for(const s of active){
-      const id=s.agentId,open=expanded===id
-      const label=s.title+' · '+id.slice(-6)
-      lines.push(Box({flexDirection:'row',alignItems:'center',flexWrap:'wrap',columnGap:1,children:[
-        Button({key:'progress-'+id,plain:true,label:(open?'▾ ':'▸ ')+label,onPress:async()=>{
-          if(children.get(id)!==s)return
-          expanded=expanded===id?null:id
-          redraw($)
-        }}),
-        Text({dimColor:true,children:[s.stage]})
-      ]}))
-      if(open){
-        if(s.recent.length)lines.push(Text({dimColor:true,children:[s.recent.slice(-3).join('  ›  ')]}))
-        lines.push(Text({children:[shortText(s.preview,420)||'等待外部代理的公開文字回覆…']}))
-      }
-    }
-    return Box({flexDirection:'column',width:'100%',children:lines})
+    const label=state.title+(task?' ｜ '+shortText(task,70):'')+' · '+p.id.slice(-6)
+    const detail=state.stage==='等待 agy 操作授權'?state.stage:state.preview||state.stage
+    return next({...e,props:{...p,label,body:state.preview?shortText(task||state.title,32)+' ｜ '+detail:label+' ｜ '+detail}})
   })
   const childModel=type=>type?.startsWith(namespace)?registered.get(type.slice(namespace.length))?.route:null
   on('agent.offer',async ($,e,next)=>{
@@ -428,10 +417,11 @@ export function register(on){
       grant.gemini=null
       return {text:'已清除'+(onlyGemini?' Gemini ':'')+'會話授權。執行中的子代理請在原生面板停止。',isTextDisplayOnly:true}
     }
-    const names=Array.from(children.values()).map(s=>s.title+' · '+s.agentId.slice(-6)+' · '+s.stage)
+    const names=Array.from(children.values()).filter(s=>!s.closed&&!s.finished).map(s=>s.title+' · '+s.agentId.slice(-6)+' · '+
+      (s.stage==='等待 agy 操作授權'?s.stage:s.preview||s.stage)+(s.noticeFailed?'（子代理通知未送達）':''))
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+catalogLabel(item)+(aliases[name]?'（'+aliases[name]+'）':'')+' · 推理 '+effortList(item))
-    return {text:['0.13.0 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    return {text:['0.13.1 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
       'Codex 速度 · '+speedLabels[speed],
       'Gemini 使用 agy 原生權限。'+(grant.gemini?'本會話已授權 '+grant.gemini.cwd+' · '+grant.gemini.mode:'尚未記住專案授權。'),
@@ -444,7 +434,7 @@ export function register(on){
     const active=Array.from(children.values()).filter(s=>!s.closed&&!s.finished&&!google(s.model))
     const args=e.args.trim()
     const match=/^([a-f0-9]{6})\s+([\s\S]+)/i.exec(args)
-    const matches=match?active.filter(s=>s.agentId.slice(-6)===match[1]):active
+    const matches=match?active.filter(s=>s.agentId.slice(-6).toLowerCase()===match[1].toLowerCase()):active
     if(matches.length!==1)return {text:active.length?'請指定任務尾碼：'+active.map(s=>s.agentId.slice(-6)).join('、'):'沒有正在執行的 GPT 子代理。'}
     return {text:await steer($,matches[0],match?match[2]:args)?'已送往 Codex，請在子代理面板確認。':'未送出。'}
   })
@@ -453,7 +443,7 @@ export function register(on){
     const live=Array.from(children.values()).filter(s=>!s.closed&&!s.finished&&google(s.model))
     const args=e.args.trim()
     const match=/^([a-f0-9]{6})\s+([\s\S]+)/i.exec(args)
-    const matches=match?live.filter(s=>s.agentId.slice(-6)===match[1]):live
+    const matches=match?live.filter(s=>s.agentId.slice(-6).toLowerCase()===match[1].toLowerCase()):live
     if(matches.length!==1)return {text:live.length?'請指定任務尾碼：'+live.map(s=>s.agentId.slice(-6)).join('、'):'沒有正在執行的 Gemini 子代理。'}
     return {text:await steer($,matches[0],match?match[2]:args)?'已送往 Gemini 子代理。':'未送出。'}
   })
@@ -543,7 +533,7 @@ export function register(on){
     const idle=parked.get(id)
     parked.delete(id)
     const state={agentId:id,turnId:e.turnId,model:route.target||route.model,title:route.title,route,speed,
-      stage:'等待授權或啟動',preview:'',recent:[],notices:0,lastNotice:0,firstDelta:true,
+      stage:'等待授權或啟動',preview:'',partial:'',lastDraw:0,
       prompt,source:spec?.source||(known?'續跑':'agent.list'),spawnMode:spec?.spawnMode,
       resuming:known,lost:route.lost||(known&&!idle?.token),
       token:idle?.token||null,cwd:idle?.cwd,workspaceMode:idle?.workspaceMode,live:false,buffer:idle?.buffer||'',queued:[]}
@@ -599,7 +589,7 @@ export function register(on){
       return {turnId,index,answer,stopReason:'end_turn',toolUses:[],usage:null}
     }
     const agy=google(state.model)
-    let answer='',report='',stopReason='end_turn',toolUses=[]
+    let answer='',report='',messageStart=0,stopReason='end_turn',toolUses=[]
     // Claude may ask again specifically to deliver the final report.
     // Never start a second external run for the same turn.
     if(index!==0){
@@ -616,7 +606,7 @@ export function register(on){
     }
     try{
       await startChild($,state,grant)
-      showProgress($,state,state.resuming?'正在續跑':'正在連線')
+      stage($,state,state.resuming?'正在續跑':'正在連線')
       const heading='▸ '+state.title+' · '+agentId.slice(-6)+(state.resuming?' · 續跑':'')+'\n\n'
       answer+=heading
       yield {kind:'text',index:0,text:heading}
@@ -626,25 +616,44 @@ export function register(on){
         if(m.kind==='ready'){
           state.live=true
           for(const text of state.queued.splice(0))await writeLine($,state,{kind:'steer',text})
-          showProgress($,state,'已連線 · 執行中')
-          await progressNotice($,state,state.stage,true)
+          stage($,state,'執行中')
           continue
         }
-        if(m.kind==='activity'&&m.text){
-          showProgress($,state,m.text)
-          if(state.live)await progressNotice($,state,state.stage)
-          const text='\n\n▸ '+m.text+'\n\n'
-          answer+=text
-          yield {kind:'text',index:0,text}
+        if(!agy&&m.kind==='messageEnd'){
+          if(m.phase==='commentary'){
+            await publishMessage($,state)
+            answer+='\n\n'
+            report+='\n\n'
+            yield {kind:'text',index:0,text:'\n\n'}
+          }else if(m.phase==='final_answer'){
+            const final=report.slice(messageStart)
+            if(final.trim())report=final
+            state.partial=''
+          }
+          messageStart=report.length
           continue
         }
-        if(agy&&m.kind==='activity')continue
+        if(m.kind==='activity'){
+          // Tool events are boundaries, not chat messages. Keep the review
+          // checks in the provider, and surface only explicit user notices.
+          if(m.notice&&m.text){
+            await childNotice($,state,m.text)
+            const text='\n\n▸ '+m.text+'\n\n'
+            answer+=text
+            yield {kind:'text',index:0,text}
+          }else if(state.live&&m.boundary){
+            await publishMessage($,state)
+            messageStart=report.length
+          }
+          continue
+        }
         if(agy&&m.kind==='permission'){
-          showProgress($,state,'等待 agy 操作授權')
+          await publishMessage($,state)
+          stage($,state,'等待 agy 操作授權')
           const folder=gemini(state.model)?JSON.stringify(state.cwd):'獨立暫存目錄'
           const ok=await askOnce($,state.title+' · '+folder+'\n以下是 agy 提供的操作資料：\n'+m.detail+'\n只允許這一次嗎？')
           await writeLine($,state,{kind:'permission-result',ref:m.ref,allowed:ok&&state.live})
-          showProgress($,state,ok?'已單次授權':'操作未獲授權')
+          stage($,state,ok?'執行中':'操作未獲授權')
           continue
         }
         if(m.kind==='done'){
@@ -654,9 +663,7 @@ export function register(on){
           break
         }
         if(m.kind==='text'){
-          showProgress($,state,null,m.text)
-          if(state.live&&state.notices<24&&Date.now()-state.lastNotice>=5000)
-            await progressNotice($,state,'回覆摘錄 · '+shortText(state.preview,125))
+          preview($,state,m.text)
           answer+=m.text
           report+=m.text
           yield {kind:'text',index:0,text:m.text}
@@ -688,9 +695,8 @@ export function register(on){
     const state=e.agentId&&children.get(e.agentId)
     if(state&&state.turnId===e.turnId){
       children.delete(e.agentId)
-      if(expanded===e.agentId)expanded=null
       state.preview=''
-      state.recent=[]
+      state.partial=''
       redraw($)
       if(e.isAborted||e.reason==='error'||!state.finished||state.closed||!state.token){
         if(e.isAborted&&state.token)try{await writeLine($,state,{kind:'cancel'})}catch{}

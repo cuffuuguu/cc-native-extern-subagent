@@ -89,7 +89,7 @@ async function receive(m){
     if(steering&&!acp.running)return
     const run=acp.prompt(m.text,steering)
     if(!steering)emit({kind:'ready'})
-    else emit({kind:'activity',text:'已送出插話至同一個 agy 工作階段'})
+    else emit({kind:'activity',notice:true,text:'已送出插話至同一個 agy 工作階段'})
     const started=await run
     if(!started&&!acp.running)deadline(0)
   }else if(m.kind==='cancel'){

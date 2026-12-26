@@ -78,7 +78,16 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
     return {value:{pid:1}}
   })
   on('process.send',(_,e)=>{sent.push(JSON.parse(e.text));return {value:undefined}})
-  on('process.read',()=>({value:{stream:'stdout',text:'{"kind":"ready"}\n{"kind":"text","text":"hi"}\n{"kind":"done"}\n'}}))
+  let reads=0
+  on('process.read',()=>{
+    const begin=reads++%2===0
+    const boundary=gemini?{kind:'activity',boundary:true,text:'agy command'}:{kind:'messageEnd',phase:'commentary'}
+    // Assert that delivery precedes even reading the final answer.
+    if(!begin)expect(notices.length).toBe(reads/2)
+    const items=begin?[{kind:'ready'},{kind:'text',text:'checking '},{kind:'text',text:'the change'},boundary,
+      {kind:'activity',text:'Codex command finished'}]:[{kind:'text',text:'hi'},{kind:'done'}]
+    return {value:{stream:'stdout',text:items.map(m=>JSON.stringify(m)).join('\n')+'\n'}}
+  })
   on('process.close',()=>({value:undefined}))
   on('session.end',()=>({sessionId:'test'}))
   await loadTestCatalog($,on)
@@ -87,11 +96,8 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
     for await(const p of $.turn.step({agentId,turnId,index:0,messageCount:1,model:'test'})){
       parts.push(p)
       if(turnId==='initial'&&p.text==='hi'){
-        const ui=await $.ui.mount({component:'AbovePrompt',plugin:'native-extern-subagent',requestId:'test',surface:'desktop',viewport:{columns:100,rows:40},props:{bodyColumns:80,maxRows:20,hasSurvey:false,isCollapsed:false,isWorking:true}})
-        expect(await ui.find({type:'Button',text:/high/})).toBeTruthy()
-        await ui.press({key:'progress-'+agentId})
-        expect(await ui.find({type:'Text',text:/hi$/})).toBeTruthy()
-        await ui.unmount()
+        expect(notices[0].message.content[0].text).toMatch(/checking the change/)
+        expect(parts.some(part=>part.text?.includes('command'))).toBe(false)
         await $.session.send({origin:{kind:'model'},to:agentId,text:'new detail'})
         expect(sent.map(m=>m.kind)).toEqual(['prompt','steer'])
       }
