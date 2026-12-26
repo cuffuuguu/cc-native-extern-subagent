@@ -297,6 +297,27 @@ async function steer($,state,text){
   }
   try{await writeLine($,state,{kind:'steer',text});return true}catch{return false}
 }
+// Native panel input is kept as a queued_command delivery, not a
+// coordinator SendMessage. Only use host-stamped user text for this child.
+// Never read the transcript file or forward an arbitrary system attachment.
+function panelInput(message){
+  if(message?.type!=='attachment'||message.name!=='queued_command'||message.isMeta)return
+  const blocks=message.content
+  if(!Array.isArray(blocks)||blocks.length!==1||blocks[0].type!=='text'||typeof blocks[0].text!=='string')return
+  const text=blocks[0].text.replace(/\r\n/g,'\n').trim()
+  const framed=text.match(/^<system-reminder(?: id="[a-zA-Z0-9_-]+")?>\s*([\s\S]*?)\s*<\/system-reminder>$/)
+  const payload=framed?framed[1]:text
+  const start='The user sent a new message while you were working:\n'
+  let value=payload
+  if(payload.startsWith(start)){
+    const end=payload.match(/\n\n(?:This is how Claude Code surfaces messages the user sends mid-turn[^\n]*|Address this before completing your current task\.)$/)
+    if(!end)return
+    value=payload.slice(start.length,end.index).trim()
+  }else if(framed||payload.startsWith('<system-reminder'))return
+  // Desktop pastes can be the whole message or follow a typed sentence.
+  return value.replace(/(?:^|\n)<pasted_content id="([a-zA-Z0-9_-]+)">\n([\s\S]*?)\n<\/pasted_content id="\1">(?=\n|$)/g,
+    (_,id,body)=>'\n'+body).trim()
+}
 const body=text=>String(text||'').replace(/^The coordinator sent a message while you were working:\s*/,'').trim()
 function takeEcho(binding,text){
   const i=binding?.echoes.findIndex(msg=>msg.text===body(text))??-1
@@ -375,7 +396,7 @@ export function register(on){
        ['stopped','failed','completed','cancelled'].includes(p.taskStatus))return next(e)
     const task=String(p.description||'').split(' ｜ ').at(-1)
     const label=state.title+(task?' ｜ '+shortText(task,70):'')+' · '+p.id.slice(-6)
-    const detail=state.stage==='等待 agy 操作授權'?state.stage:state.preview||state.stage
+    const detail=state.stage==='等待 agy 操作授權'?state.stage:state.panelFailed?'面板插話未送出，請使用插話指令':state.preview||state.stage
     return next({...e,props:{...p,label,body:state.preview?shortText(task||state.title,32)+' ｜ '+detail:label+' ｜ '+detail}})
   })
   const childModel=type=>type?.startsWith(namespace)?registered.get(type.slice(namespace.length))?.route:null
@@ -457,10 +478,10 @@ export function register(on){
       return {text:'已清除'+(onlyGemini?' Gemini ':'')+'會話授權。執行中的子代理請在原生面板停止。',isTextDisplayOnly:true}
     }
     const names=Array.from(children.values()).filter(s=>!s.closed&&!s.finished).map(s=>s.title+' · '+s.agentId.slice(-6)+' · '+
-      (s.stage==='等待 agy 操作授權'?s.stage:s.preview||s.stage)+(s.noticeFailed?'（子代理通知未送達）':''))
+      (s.stage==='等待 agy 操作授權'?s.stage:s.preview||s.stage)+(s.panelFailed?'（面板插話未送出）':'')+(s.noticeFailed?'（子代理通知未送達）':''))
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+catalogLabel(item)+(aliases[name]?'（'+aliases[name]+'）':'')+' · 推理 '+effortList(item))
-    return {text:['0.13.3 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    return {text:['0.13.4 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
       'Codex 速度 · '+speedLabels[speed]+'（/codex-speed）',
       ...(grant.speedReminder&&Array.from(registered.values()).some(m=>!google(m.route))?[speedTip]:[]),
@@ -573,7 +594,7 @@ export function register(on){
     const idle=parked.get(id)
     parked.delete(id)
     const state={agentId:id,turnId:e.turnId,model:route.target||route.model,title:route.title,route,speed,
-      checkpoint,stage:'等待授權或啟動',preview:'',partial:'',lastDraw:0,
+      checkpoint,panelIds:new Set(),stage:'等待授權或啟動',preview:'',partial:'',lastDraw:0,
       prompt,source:spec?.source||(known?'續跑':'agent.list'),spawnMode:spec?.spawnMode,
       resuming:known,lost:route.lost||(known&&!idle?.token),
       token:idle?.token||null,cwd:idle?.cwd,workspaceMode:idle?.workspaceMode,live:false,buffer:idle?.buffer||'',queued:[]}
@@ -585,6 +606,22 @@ export function register(on){
       if(diagnostics.length>4)diagnostics.shift()
     }
     return next(e)
+  })
+  on('session.append',{door:'delivery'},async ($,e,next)=>{
+    const state=e.agentId&&children.get(e.agentId)
+    const result=await next(e)
+    if(e.door!=='delivery'||!state||state!==children.get(e.agentId)||!state.live||state.finished||state.closed||
+        !e.uuid||result.deny||e.message.name!=='queued_command'||e.message.type!=='attachment')return result
+    // Claude may skip the progress tool when inbox delivery takes priority.
+    // Resume reading the same worker without retrying that old tool.
+    if(state.receipt)state.inboxAhead=true
+    if(!['composer','bridge'].includes(e.origin?.kind)||e.message.isMeta)return result
+    if(state.panelIds.has(e.uuid))return result
+    state.panelIds.add(e.uuid)
+    const text=panelInput(result.message)
+    state.panelFailed=!text||!await steer($,state,text)
+    if(state.panelFailed)redraw($)
+    return result
   })
   // SendMessage is queued by the host. Once it accepts a local send, relay
   // immediately instead of waiting for the recipient's next model step.
@@ -652,10 +689,12 @@ export function register(on){
         answer+=heading
         yield {kind:'text',index:0,text:heading}
       }else{
-        // If the host did not deliver our receipt, fall back to buffered
-        // output without retrying it, relaunching or changing permissions.
+        // Inbox preemption only skips this receipt. A missing receipt with
+        // no delivery still degrades to the buffered host fallback.
         state.nextIndex=null
-        if(state.receipt){state.checkpoint=false;state.receipt=null}
+        if(state.receipt&&!state.inboxAhead)state.checkpoint=false
+        state.receipt=null
+        state.inboxAhead=false
       }
       while(true){
         const m=state.pendingPermission||await readLine($,state)
@@ -766,6 +805,7 @@ export function register(on){
       state.preview=''
       state.partial=''
       state.pendingPermission=null
+      state.panelIds.clear()
       redraw($)
       if(e.isAborted||e.reason==='error'||!state.finished||state.closed||!state.token){
         if(e.isAborted&&state.token)try{await writeLine($,state,{kind:'cancel'})}catch{}

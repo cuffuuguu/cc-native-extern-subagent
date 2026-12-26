@@ -2,7 +2,7 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows + Linux · Experimental · v0.13.3 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.13.4 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 > [!IMPORTANT]
 > **Set Codex speed before your first Codex task in every new Claude session.** For standard speed, enter `/codex-speed default`. Without a selection, the plugin inherits your Codex settings, which may already enable acceleration.
@@ -138,7 +138,7 @@ For a Gemini workspace check, use a disposable folder with a sample file you cre
 Ask native-extern-subagent:gemini-helium to read ./sample.txt and change only the word DRAFT to READY in that file. Report what changed. No network or other files.
 ```
 
-During a task, send a follow-up to the same agent ID. After completion, the plugin keeps the original connection available in the same host session. A new agent gets a separate context. Reloading, closing the host session or releasing idle connections ends that continuity.
+Type or paste plain text in the running child's panel to send a correction to the same provider session. Only send text you intend to share with that provider. Claude may deliver queued messages at the next progress step. Delivery can be too late if the task has already finished. Verify the change in the next report. You can also ask the coordinator to send a follow-up to the same agent ID. After completion, the plugin keeps the original connection available in the same host session. A new agent gets a separate context. Reloading, closing the host session or releasing idle connections ends that continuity.
 
 | Command | Purpose |
 | --- | --- |

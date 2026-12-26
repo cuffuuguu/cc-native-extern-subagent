@@ -92,17 +92,64 @@ function fixture(real=false,stream=false){
 const luna='native-extern-subagent:gpt-luna',helium='native-extern-subagent:gemini-helium'
 const progressTool='mcp__native-extern-subagent__progress'
 const ack=(f,e,id)=>f.run('progress.call',{agentId:e.agentId,tool:progressTool,tool_use_id:id})
-async function runNativeSteps(f,e){
+async function runNativeSteps(f,e,onFirstProgress){
   const steps=[]
   for(let index=0;index<30;index++){
     const out=await f.collect({...e,index})
     steps.push(out)
     const tool=out.find(p=>p.kind==='tool')
     if(tool?.name!==progressTool)return steps
+    if(index===0&&onFirstProgress){await onFirstProgress();continue}
     assert.equal((await ack(f,e,tool.id)).result,'已接收進度')
   }
   assert.fail('Repeated progress without completion')
 }
+// Same delivery shape as a pasted, human-authored instruction during a
+// running turn. The host can skip the pending progress tool in its favor.
+function panelDelivery(agentId,text,uuid='panel-1'){
+  const framed='<system-reminder id="abc123">\nThe user sent a new message while you were working:\n\n\n<pasted_content id="fd4a">\n'+text+'\n</pasted_content id="fd4a">\n\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>'
+  return {agentId,uuid,door:'delivery',origin:{kind:'composer'},message:{type:'attachment',name:'queued_command',content:[{type:'text',text:framed}]}}
+}
+test('Two panel pastes route once, resume after preempted receipts, and keep stage 4 separate from stage 5',async()=>{
+  const f=fixture(false,true)
+  const both=[await f.start('left',luna,'test'),await f.start('right',helium,'test')]
+  for(const [i,e] of both.entries()){
+    const boundary=i?{kind:'activity',boundary:true}:{kind:'messageEnd',phase:'commentary'}
+    f.queue.set(i+1,[{kind:'ready'},{kind:'text',text:'stage 3'},boundary,
+      {kind:'text',text:'stage 4'},boundary,{kind:'text',text:'stage 5'},{kind:'done'}])
+    assert.ok((await f.collect(e)).some(p=>p.name===progressTool))
+  }
+  for(const [i,e] of both.entries()){
+    const paste=panelDelivery(e.agentId,i?'改成西瓜':'改成鳳梨')
+    assert.equal(await f.run('session.append',paste),paste)
+    await f.run('session.append',paste)
+    const updates=await f.collect({...e,index:1})
+    assert.equal(updates[0].text,'stage 4')
+    const receipt=updates.find(t=>t.name===progressTool)
+    assert.ok(receipt)
+    await ack(f,e,receipt.id)
+    assert.equal(handback(await f.collect({...e,index:2})),'stage 5')
+    await f.run('turn.complete',e)
+    await f.run('session.append',{...paste,uuid:'late'})
+  }
+  assert.deepEqual(f.sent.filter(m=>m.kind==='steer').map(m=>[m.token,m.text]),[[1,'改成鳳梨'],[2,'改成西瓜']])
+  assert.equal(f.opened.length,2)
+})
+test('Only addressed human text is forwarded. Reject system, model, plugin, unknown, media and meta deliveries',async()=>{
+  const f=fixture(false,true),e=await f.start('current',luna,'task')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'first'},{kind:'messageEnd',phase:'commentary'}])
+  await f.collect(e)
+  const input=panelDelivery(e.agentId,'hello')
+  const fire=patch=>f.run('session.append',{...input,uuid:randomUUID(),...patch})
+  for(const kind of ['peer','coordinator','model','plugin','engine','unclassified','task-notification'])
+    await fire({origin:{kind}})
+  for(const agentId of ['other',undefined])await fire({agentId})
+  for(const patch of [{isMeta:true},{name:'other'},{type:'system'},{content:[{type:'image'}]}])
+    await fire({message:{...input.message,...patch}})
+  assert.equal(f.sent.length,1)
+  await fire({message:{...input.message,content:[{type:'text',text:'typed message'}]}})
+  assert.deepEqual(f.sent.map(x=>x.text),['task','typed message'])
+})
 test('Parallel native receipts stay bound to their child and cannot perform a project action',async()=>{
   const f=fixture(false,true)
   const one=await f.start('first',luna,'test')
@@ -536,16 +583,21 @@ for(const type of [luna,helium])test('Live interim message before completion · 
   {skip:process.env.NATIVE_PANEL_LIVE!=='1'},async()=>{
   const f=fixture(true,true)
   f.engine.mode='auto'
-  const wait=process.platform==='linux'?'sleep 3':'Start-Sleep -Seconds 3'
-  const e=await f.start('probe',type,'This is a progress display test. First send a public progress message saying START-482. Next run only the single command "'+wait+'" once, to test a delay. Finally answer with END-741. Do not read or write any files, connect to the network or delegate.','auto','low')
+  const wait=process.platform==='linux'?'sleep 5':'Start-Sleep -Seconds 5'
+  const e=await f.start('probe',type,'This is a progress display test. First send a public progress message saying START-482. Next run only the single command "'+wait+'" once, to test a delay. Finally answer with END-741 followed by the fruit APPLE. If a new message changes the fruit, use only the new fruit. Do not read or write any files, connect to the network or delegate.','auto','low')
   try{
-    const steps=await runNativeSteps(f,e)
+    const fruit=type===luna?'PINEAPPLE':'WATERMELON'
+    const steps=await runNativeSteps(f,e,async()=>{
+      const input=panelDelivery(e.agentId,'Change the final fruit to '+fruit+'. Finish with END-741 and that fruit only. Do not repeat commands.')
+      await f.run('session.append',input)
+    })
     const out=steps.at(-1)
     assert.ok(steps.length>=2,'No separate progress step before completion')
     assert.match(steps[0].filter(m=>m.kind==='text').map(m=>m.text).join(''),/START-482/)
     assert.equal(f.opened.length,1)
-    assert.deepEqual(f.sent.map(m=>m.kind),['prompt'])
+    assert.deepEqual(f.sent.map(m=>m.kind),['prompt','steer'])
     assert.match(handback(out),/END-741/)
+    assert.ok(handback(out).includes(fruit),'Missing steered fruit')
     assert.doesNotMatch(JSON.stringify(out),/命令 · |exit 0/)
   }finally{
     await f.run('turn.complete',e)

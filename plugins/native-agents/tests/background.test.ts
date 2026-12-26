@@ -59,7 +59,7 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
   const gemini=provider==='gemini'
   let opens=0,kind='native-extern-subagent:'+(gemini?'gemini-helium':'gpt-luna')
   const sent=[],parts=[],notices=[]
-  on('session.append',(_,e,next)=>{notices.push(e);return next(e)})
+  on('session.append',(_,e,next)=>{if(e.door!=='delivery')notices.push(e);return next(e)})
   on('agent.list',()=>({value:[{id:agentId,type:kind,effort:opens?'low':'high',status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
   on('state.get',()=>({value:{value:'auto',version:1}}))
   on('session.cwd',()=>({value:'/tmp/nes-test'}))
@@ -101,11 +101,16 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
     expect(receipt.name).toBe('mcp__native-extern-subagent__progress')
     expect(first.at(-1).stopReason).toBe('tool_use')
     expect(reads).toBe(turnId==='initial'?1:3)
-    const ack=await $.tool.call({tool:receipt.name,agentId,tool_use_id:receipt.id})
-    expect(ack.result).toBe('已接收進度')
     if(turnId==='initial'){
+      const ack=await $.tool.call({tool:receipt.name,agentId,tool_use_id:receipt.id})
+      expect(ack.result).toBe('已接收進度')
       await $.session.send({origin:{kind:'model'},to:agentId,text:'new detail'})
       expect(sent.map(m=>m.kind)).toEqual(['prompt','steer'])
+    }else{
+      // A human queued_command preempts this step's receipt.
+      const text='<system-reminder>\nThe user sent a new message while you were working:\n\n<pasted_content id="fd4a">\nnew fruit\n</pasted_content id="fd4a">\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>'
+      await $.session.append({agentId,uuid:'delivery-1',door:'delivery',origin:{kind:'composer'},message:{type:'attachment',name:'queued_command',content:[{type:'text',text}]}})
+      expect(sent.at(-1).text).toBe('new fruit')
     }
     for await(const p of $.turn.step({agentId,turnId,index:1,messageCount:3,model:'test'}))parts.push(p)
     expect(parts.some(part=>part.text?.includes('command'))).toBe(false)
@@ -119,8 +124,8 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
   }
   expect(opens).toBe(1)
   expect(notices.length).toBe(0)
-  if(!gemini)expect(sent.map(m=>m.effort)).toEqual(['high',undefined,'high'])
-  expect(sent.map(m=>m.kind)).toEqual(['prompt','steer','resume'])
+  if(!gemini)expect(sent.map(m=>m.effort)).toEqual(['high',undefined,'high',undefined])
+  expect(sent.map(m=>m.kind)).toEqual(['prompt','steer','resume','steer'])
   expect(parts.filter(p=>p.kind==='tool').map(p=>p.name)).toEqual(['SubagentHandback','SubagentHandback'])
   await $.session.end({sessionId:'test'})
 })

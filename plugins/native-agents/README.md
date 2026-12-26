@@ -1,4 +1,4 @@
-# Native Extern Subagent 0.13.3 · Claude 原生子代理
+# Native Extern Subagent 0.13.4 · Claude 原生子代理
 
 > [!IMPORTANT]
 > **每個新會話第一次派工給 Codex 前，請務必先設定速度。** 使用標準速度請輸入 `/codex-speed default`。未指定時會沿用 Codex 原本的設定，可能已開啟加速。
@@ -176,7 +176,9 @@ native-extern-subagent:gemini-helium 計算 23×31，只回 G=數字。
 
 ### 插話與資料範圍
 
-執行中的外部子代理可接收 Claude 協調者指定給該代理的訊息。送出時間、原生面板有無輸入欄及實際處理時機依執行環境而定。也可用 `/codex-steer 補充內容` 或 `/gemini-steer 補充內容`。同時有多個工作時，從 `/native-extern-subagent status` 取得任務尾碼，例如 `/codex-steer abc123 暫停修改，只整理結果`。請看面板是否收到 Codex 的插話確認。插話不會復原已完成的工作。
+可在執行中的子代理面板直接輸入或貼上純文字。Claude 會先排入該代理的佇列，可能到下一次進度回報才交付。外掛收到使用者訊息後會轉交同一個 Codex 或 agy 工作階段。只輸入要分享給該供應商的內容。若任務已接近結束，訊息可能來不及生效。請核對後續行為，不能只看 Claude 顯示的排隊狀態。
+
+執行中的外部子代理也可接收 Claude 協調者指定給該代理的訊息。送出時間、原生面板有無輸入欄及實際處理時機依執行環境而定。也可用 `/codex-steer 補充內容` 或 `/gemini-steer 補充內容`。同時有多個工作時，從 `/native-extern-subagent status` 取得任務尾碼，例如 `/codex-steer abc123 暫停修改，只整理結果`。請看面板是否收到 Codex 的插話確認。插話不會復原已完成的工作。
 
 外掛只交給外部工具該子代理的任務和指向它的補充，結果回到 Claude。Claude 撰寫的交辦文字本身也可能包含專案內容，請勿交辦機密資料。
 
@@ -193,4 +195,4 @@ Windows 使用者請安裝 Node.js，確認 Claude 的 PATH 能找到 `node.exe`
 
 執行 `node test-native-stream.mjs` 會用實際 Claude Code 的 Agent 迴圈、模擬供應商及獨立暫存目錄，核對 SDK 的三段子代理訊息是否分時抵達。這項測試不會量測桌面版畫面更新。
 
-設定 `NATIVE_PANEL_LIVE=1` 可用兩家 CLI 各測一次中途回報，消耗訂閱額度，測試端模擬 Claude 的顯示介面。另可設定 `LUNA_BACKGROUND_LIVE=1` 或 `GEMINI_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，測試真實插話與續跑。`AGY_WORKSPACE_LIVE=1` 測試 Helium 在暫存專案執行命令、修改既有檔案、插話及續跑，`AGY_PERMISSION_LIVE=1` 則測試 Default 模式。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證派工與回報流程。
+設定 `NATIVE_PANEL_LIVE=1` 可用兩家 CLI 各測一次中途回報與指定水果的插話，消耗訂閱額度。測試程式模擬 Claude 的面板投遞事件。另可設定 `LUNA_BACKGROUND_LIVE=1` 或 `GEMINI_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，測試真實插話與續跑。`AGY_WORKSPACE_LIVE=1` 測試 Helium 在暫存專案執行命令、修改既有檔案、插話及續跑，`AGY_PERMISSION_LIVE=1` 則測試 Default 模式。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證派工與回報流程。
