@@ -1,0 +1,11 @@
+{
+  "name": "native-extern-subagent",
+  "version": "0.10.1",
+  "license": "MIT",
+  "repository": "https://github.com/cuffuuguu/native-extern-subagent",
+  "homepage": "https://github.com/cuffuuguu/native-extern-subagent",
+  "description": "Claude 原生子代理。GPT 透過 Codex 工作區沙箱與 OpenAI Auto-review 執行工具，Gemini 使用官方 Antigravity ACP。",
+  "author": {
+    "name": "cuffuuguu"
+  }
+}

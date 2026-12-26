@@ -1,0 +1,92 @@
+import {test,expect} from 'claude-code/testing'
+
+async function loadTestCatalog($,on){
+  const specs=[]
+  on('store.get',()=>({value:undefined}))
+  on('process.run',()=>({value:{exitCode:0,stderr:'',stdout:JSON.stringify({
+    codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna'}],agy:[]
+  })}}))
+  on('command.register',(_,e)=>({value:{command:e.name}}))
+  on('agent.register',(_,e)=>{
+    specs.push(e)
+    return {value:{agent:'native-extern-subagent:'+e.name}}
+  })
+  on('session.start',(_,e)=>({cwd:e.cwd}))
+  await $.session.start({cwd:'C:/test'})
+  expect(specs.length).toBe(1)
+  expect(specs[0].tools).toEqual([])
+}
+
+test('Background launch without spawn metadata checks engine mode and returns authorization failure once',async ($,on)=>{
+  const agentId='agent-background'
+  const turnId='fresh'
+  let asked=0
+  on('agent.list',()=>({value:[{id:agentId,type:'native-extern-subagent:gpt-luna',status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
+  on('state.get',()=>({value:{value:'auto',version:1}}))
+  on('session.cwd',()=>({value:'C:/test'}))
+  on('tool.call',{tool:'AskUserQuestion'},(_,e)=>{
+    asked++
+    return {result:{questions:e.questions,answers:{[e.questions[0].question]:'拒絕'}}}
+  })
+  on('turn.start',(_,e)=>({turnId:e.turnId}))
+  await loadTestCatalog($,on)
+  await $.turn.start({agentId,turnId,text:'test'})
+  const out=[]
+  for await(const part of $.turn.step({agentId,turnId,index:0,messageCount:1,model:'test'}))out.push(part)
+  expect(out.filter(p=>p.kind==='tool').map(p=>p.name)).toEqual(['SubagentHandback'])
+  expect(JSON.parse(out.find(p=>p.kind==='input').json).message).toMatch(/未取得 Codex 專案授權/)
+  expect(asked).toBe(1)
+})
+
+test('Background task in plan mode is blocked before any project prompt',async ($,on)=>{
+  const agentId='plan-background',turnId='plan-test'
+  on('agent.list',()=>({value:[{id:agentId,type:'native-extern-subagent:gpt-luna',status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
+  on('state.get',()=>({value:{value:'plan',version:2}}))
+  on('session.cwd',()=>({value:'C:/test'}))
+  on('turn.start',(_,e)=>({turnId:e.turnId}))
+  await loadTestCatalog($,on)
+  await $.turn.start({agentId,turnId,text:'test'})
+  const out=[]
+  for await(const part of $.turn.step({agentId,turnId,index:0,messageCount:1,model:'test'}))out.push(part)
+  expect(out[0].text).toMatch(/權限模式 plan/)
+})
+
+test('Native session.send steers the running agent before a queued receive, then resumes the same child',async ($,on)=>{
+  const agentId='a012345678'
+  let opens=0,kind='native-extern-subagent:gpt-luna'
+  const sent=[],parts=[]
+  on('agent.list',()=>({value:[{id:agentId,type:kind,status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
+  on('state.get',()=>({value:{value:'auto',version:1}}))
+  on('session.cwd',()=>({value:'C:/test'}))
+  on('tool.call',{tool:'AskUserQuestion'},(_,e)=>({result:{questions:e.questions,answers:{[e.questions[0].question]:'允許這一次'}}}))
+  on('store.set',()=>({value:undefined}))
+  on('turn.start',(_,e)=>({turnId:e.turnId}))
+  on('turn.complete',(_,e)=>({text:e.answer}))
+  on('session.send',()=>({isDelivered:true}))
+  on('process.open',()=>{opens++;return {value:{pid:1}}})
+  on('process.send',(_,e)=>{sent.push(JSON.parse(e.text));return {value:undefined}})
+  on('process.read',()=>({value:{stream:'stdout',text:'{"kind":"ready"}\n{"kind":"text","text":"hi"}\n{"kind":"done"}\n'}}))
+  on('process.close',()=>({value:undefined}))
+  on('session.end',()=>({sessionId:'test'}))
+  await loadTestCatalog($,on)
+  for(const turnId of ['initial','resumed']){
+    await $.turn.start({agentId,turnId,text:turnId})
+    for await(const p of $.turn.step({agentId,turnId,index:0,messageCount:1,model:'test'})){
+      parts.push(p)
+      if(turnId==='initial'&&p.text==='hi'){
+        await $.session.send({origin:{kind:'model'},to:agentId,text:'new detail'})
+        expect(sent.map(m=>m.kind)).toEqual(['prompt','steer'])
+      }
+    }
+    await $.turn.complete({agentId,turnId,answer:'hi',isAborted:false,reason:'answer',durationMs:1})
+    kind='general-purpose'
+    if(turnId==='initial'){
+      const result=await $.session.receive({origin:{kind:'coordinator'},agentId,text:'new detail'})
+      expect(result.consumed).toBeDefined()
+    }
+  }
+  expect(opens).toBe(1)
+  expect(sent.map(m=>m.kind)).toEqual(['prompt','steer','resume'])
+  expect(parts.filter(p=>p.kind==='tool').map(p=>p.name)).toEqual(['SubagentHandback','SubagentHandback'])
+  await $.session.end({sessionId:'test'})
+})

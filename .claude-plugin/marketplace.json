@@ -1,0 +1,12 @@
+{
+  "name": "cuffuuguu-plugins",
+  "owner": { "name": "cuffuuguu" },
+  "description": "Community plugins for Claude Code on Windows.",
+  "plugins": [
+    {
+      "name": "native-extern-subagent",
+      "source": "./plugins/native-agents",
+      "description": "Delegate tasks to Codex and Google Antigravity from Claude Code's native Agent panel."
+    }
+  ]
+}

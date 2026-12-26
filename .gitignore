@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+.claude/
+.codex/
+.codex-attachments/
+.local/
+**/.claude-plugin/types/
+*.log
+*.zip
+Thumbs.db
+.DS_Store

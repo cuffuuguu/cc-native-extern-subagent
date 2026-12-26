@@ -1,0 +1,604 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {register} from './plugins/native-agents/hooks/register.js'
+import {codexRows,agyRows} from './plugins/native-agents/inventory.mjs'
+import {threadOptions,assertPolicy,checkInventory,disableServers,progressTracker} from './plugins/native-agents/codex-policy.mjs'
+import {GeminiSession} from './plugins/native-agents/acp-session.mjs'
+import {spawn} from 'node:child_process'
+import {createInterface} from 'node:readline'
+import {mkdtempSync,rmdirSync,readFileSync,unlinkSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {randomUUID} from 'node:crypto'
+
+function fixture(real=false){
+  const hooks={},agents=[],sent=[],opened=[],closed=[],queue=new Map(),procs=new Map(),rows=[]
+  const root=fileURLToPath(new URL('./plugins/native-agents',import.meta.url))
+  const questions=[],choices=[]
+  const engine={mode:undefined,inventory:{
+    codex:codexRows(['gpt-6.3-astra','gpt-6-luna'].map(slug=>({slug,visibility:'list'}))),
+    agy:agyRows('gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)')
+  }}
+  const $={plugin:{root},store:new Map(),session:{cwd:async()=>engine.cwd||root,version:async()=>({version:'2.1.358'}),
+    usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
+    state:{get:async ref=>{
+      assert.deepEqual(ref,{plugin:'engine',key:'mode'})
+      if(engine.error)throw Error('unavailable')
+      return {value:engine.mode,version:1}
+    }},
+    command:{register:async()=>{}},ui:{ask:async question=>{
+      questions.push(question)
+      return choices.shift()??(question.includes('OpenAI Auto-review')?'允許這一次':'拒絕')
+    }},
+    process:{
+      run:async()=>({stdout:JSON.stringify(engine.inventory)}),
+      async open({argv,env}){
+        const token=opened.push(argv)
+        if(real){
+          const cwd=mkdtempSync(join(tmpdir(),'agents-smoke-'))
+          const p=spawn(process.execPath,argv.slice(1),{cwd,env:{...process.env,...env},windowsHide:true,stdio:['pipe','pipe','ignore']})
+          const timer=setTimeout(()=>{p.stdin.end();p.stdout.destroy()},100000)
+          p.once('close',()=>{clearTimeout(timer);try{rmdirSync(cwd)}catch{}})
+          procs.set(token,{p,cwd,lines:createInterface({input:p.stdout})[Symbol.asyncIterator]()})
+        }
+        return {token}
+      },
+      async send({token,text}){
+        const m=JSON.parse(text)
+        sent.push({token,...m})
+        if(real)procs.get(token).p.stdin.write(text)
+      },
+      async read({token}){
+        if(real){
+          const r=await procs.get(token).lines.next()
+          return r.done?{exit:{code:1}}:{stream:'stdout',text:r.value+'\n'}
+        }
+        const m=(queue.get(token)??queue.get(opened[token-1][2]))?.shift()
+        return m?{stream:'stdout',text:JSON.stringify(m)+'\n'}:{exit:{code:1}}
+      },
+      async close({token}){closed.push(token);procs.get(token)?.p.stdin.end()}
+    }}
+  register((event,...args)=>{hooks[args[0]?.command||event]=args.at(-1)})
+  let ready
+  const run=async(name,e={},next=x=>x)=>{
+    if(!ready)ready=hooks['session.start']($,{},x=>x)
+    await ready
+    if(name!=='session.start')return hooks[name]($,e,next)
+  }
+  const start=async(id,type,prompt,mode='auto')=>{
+    await run('agent.spawn',{prompt,subagentType:type,permissionMode:mode},()=>({agentId:id}))
+    const e={agentId:id,turnId:'turn-'+id,index:0,text:'NEVER RELAY PARENT CONTEXT'}
+    await run('turn.start',e)
+    return e
+  }
+  const step=e=>hooks['turn.step']($,e,async function*(){yield {kind:'text',text:'native'}})
+  const collect=async e=>{const out=[];for await(const chunk of step(e))out.push(chunk);return out}
+  return {hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store}
+}
+const luna='native-extern-subagent:gpt-luna',helium='native-extern-subagent:gemini-helium'
+test('Catalog derives provider-qualified routes, keeps levels together and excludes internal entries',async()=>{
+  const f=fixture()
+  f.engine.inventory.codex=codexRows([{slug:'gpt-7-example',visibility:'list'},{slug:'hidden',visibility:'hide'}])
+  f.engine.inventory.agy=agyRows('gpt-7-example-high\tGPT-7 Example (High)\ngpt-7-example-low\tGPT-7 Example (Low)\ngemini-orchestrator\tGemini Orchestrator')
+  const result=await f.run('all-agents')
+  assert.match(result.text,/codex-gpt-7-example/)
+  assert.match(result.text,/agy-gpt-7-example/)
+  assert.doesNotMatch(result.text,/hidden|orchestrator|High|gpt-luna/)
+  assert.equal(f.agents.length,2)
+  for(const name of ['codex-gpt-7-example','agy-gpt-7-example']){
+    const e=await f.start(name,'native-extern-subagent:'+name,'check')
+    f.queue.set(f.opened.length+1,[{kind:'text',text:'yes'},{kind:'done'}])
+    await f.collect(e)
+    await f.run('turn.complete',e)
+  }
+  assert.ok(f.opened[0][1].endsWith('bridge.mjs'))
+  assert.ok(f.opened[1][1].endsWith('antigravity.mjs'))
+  assert.equal(f.opened[1][2],'gpt-7-example-low')
+  f.engine.inventory.agy=[]
+  assert.doesNotMatch((await f.run('native-extern-subagent',{args:'refresh'})).text,/agy-gpt-7-example/)
+})
+const handback=out=>JSON.parse(out.find(x=>x.kind==='input').json).message
+for(const type of [luna,helium]){
+  test(type+' routes native sends immediately, consumes delayed inbox copies, and keeps the child name on resume',async()=>{
+    const f=fixture()
+    f.engine.mode='auto'
+    const agentId='a998877',origin={kind:'model'}
+    let title
+    await f.run('agent.spawn',{subagentType:type,description:'test work',prompt:'one',permissionMode:'auto'},e=>{
+      title=e.description
+      return {agentId}
+    })
+    const e={agentId,turnId:'first',index:0,text:'one'}
+    await f.run('turn.start',e)
+    f.rows.push({id:agentId,name:'worker',type:'general-purpose'})
+    f.queue.set(1,[{kind:'ready'},{kind:'text',text:'working'},{kind:'done'}])
+    const stream=f.step(e)
+    const heading=(await stream.next()).value.text
+    const modelName=type===luna?'Codex':'agy'
+    assert.ok(title.includes(modelName)&&heading.includes(modelName))
+    await stream.next()
+    const deliver=()=>({isDelivered:true})
+    const outgoing={origin,to:'worker',text:'new instruction'}
+    await f.run('session.send',outgoing,()=>({isDelivered:false,reason:'denied'}))
+    await f.run('session.send',{...outgoing,agentId:'peer'},deliver)
+    await f.run('session.send',{...outgoing,origin:{kind:'plugin'}},deliver)
+    assert.equal(f.sent.length,1)
+    await f.run('session.send',outgoing,deliver)
+    assert.equal(f.sent.at(-1).kind,'steer')
+    assert.equal(f.sent.at(-1).text,outgoing.text)
+    for await(const _ of stream){}
+    await f.run('turn.complete',e)
+    const late=await f.run('session.receive',{origin:{kind:'coordinator'},agentId,text:'The coordinator sent a message while you were working:\n'+outgoing.text})
+    assert.ok(late.consumed)
+    assert.equal(f.closed.length,0)
+    await f.run('agent.spawn',{resume:{agentId},subagentType:'general-purpose',prompt:'two'},()=>({agentId}))
+    const follow={...e,turnId:'second',text:'two'}
+    f.queue.set(1,[{kind:'ready'},{kind:'text',text:'continued'},{kind:'done'}])
+    await f.run('turn.start',follow)
+    const out=await f.collect(follow)
+    assert.ok(out[0].text.includes(modelName))
+    assert.equal(handback(out),'continued')
+    assert.equal(f.opened.length,1)
+    assert.deepEqual(f.sent.map(x=>x.kind),['prompt','steer','resume'])
+    await f.run('turn.complete',follow)
+    await f.run('session.end')
+    assert.deepEqual(f.closed,[1])
+  })
+  test(type+' handles an immediate receive exactly once and refuses to switch identity after transport loss',async()=>{
+    const f=fixture(),e=await f.start('abc123',type,'one')
+    f.engine.mode='auto'
+    f.queue.set(1,[{kind:'ready'},{kind:'text',text:'working'},{kind:'error',message:'transport down'}])
+    const stream=f.step(e)
+    await stream.next()
+    await stream.next()
+    await f.run('session.send',{origin:{kind:'model'},to:e.agentId,text:'edit'},async()=>{
+      await f.run('session.receive',{agentId:e.agentId,origin:{kind:'coordinator'},text:'edit'})
+      return {isDelivered:true}
+    })
+    assert.equal(f.sent.filter(m=>m.kind==='steer').length,1)
+    for await(const _ of stream){}
+    await f.run('turn.complete',e)
+    const follow={...e,turnId:'two',text:'continue'}
+    f.rows.push({id:e.agentId,type:'general-purpose'})
+    await f.run('turn.start',follow)
+    assert.match(handback(await f.collect(follow)),/已中斷/)
+    assert.equal(f.opened.length,1)
+    const reloaded=fixture()
+    for(const [key,value] of f.store)reloaded.store.set(key,value)
+    reloaded.engine.mode='auto'
+    reloaded.rows.push(...f.rows)
+    await reloaded.run('turn.start',follow)
+    assert.match(handback(await reloaded.collect(follow)),/已中斷/)
+    assert.equal(reloaded.opened.length,0)
+  })
+}
+test('An idle worker cannot silently change directories or accept a stale turn',async()=>{
+  const f=fixture(),e=await f.start('abc123',luna,'one')
+  f.engine.mode='auto'
+  f.queue.set(1,[{kind:'text',text:'done'},{kind:'done'}])
+  await f.collect(e)
+  await f.run('turn.complete',e)
+  f.engine.cwd='other'
+  const follow={...e,turnId:'new',text:'follow-up'}
+  await f.run('turn.start',follow)
+  assert.match((await f.collect(e))[0].text,/無法配對/)
+  assert.match(handback(await f.collect(follow)),/目錄不符/)
+  assert.equal(f.sent.length,1)
+})
+test('Missing spawn mode uses the live mode, including a resumed agent with no new spawn',async()=>{
+  const f=fixture()
+  f.engine.mode='auto'
+  f.rows.push({id:'child',type:luna})
+  await f.run('agent.spawn',{subagentType:luna,prompt:'first'},()=>({agentId:'child'}))
+  for(const [i,text] of ['first','follow-up'].entries()){
+    const e={agentId:'child',turnId:'new-'+i,index:0,text}
+    await f.run('turn.start',e)
+    f.queue.set(1,[{kind:'text',text:'answer '+i},{kind:'done'}])
+    assert.equal(handback(await f.collect(e)),'answer '+i)
+    await f.run('turn.complete',e)
+  }
+  assert.deepEqual(f.sent.map(x=>x.text),['first','follow-up'])
+  assert.equal(f.opened.length,1)
+  assert.equal(f.sent[1].kind,'resume')
+  const status=(await f.run('native-extern-subagent')).text
+  assert.match(status,/agent.spawn · 派工 缺值 · 引擎 auto/)
+  assert.match(status,/續跑 · 派工 缺值 · 引擎 auto/)
+  assert.doesNotMatch(status,/follow-up/)
+})
+test('Early start followed by late spawn receipt cannot replay the old prompt on resume',async()=>{
+  const f=fixture()
+  f.engine.mode='auto'
+  f.rows.push({id:'ch',type:luna})
+  const first={agentId:'ch',turnId:'one',index:0,text:'background'}
+  await f.run('agent.spawn',{subagentType:luna,prompt:'old',permissionMode:'auto'},async ()=>{
+    await f.run('turn.start',first)
+    return {agentId:'ch'}
+  })
+  f.queue.set(1,[{kind:'text',text:'OK'},{kind:'done'}])
+  assert.equal(handback(await f.collect(first)),'OK')
+  await f.run('turn.complete',first)
+  const second={...first,turnId:'two',text:'resume'}
+  await f.run('turn.start',second)
+  f.queue.set(1,[{kind:'text',text:'received'},{kind:'done'}])
+  assert.equal(handback(await f.collect(second)),'received')
+  assert.deepEqual(f.sent.map(x=>x.text),['background','resume'])
+})
+test('Restrictions from either source win over auto and remembered authorization',async()=>{
+  for(const [engine,spawn] of [['auto','plan'],['auto','dontAsk'],['plan','auto'],['dontAsk','auto'],['unexpected','auto']]){
+    const f=fixture()
+    f.engine.mode=engine
+    f.choices.push('本會話允許這個專案')
+    await f.run('native-extern-subagent',{args:'authorize',origin:{kind:'composer'}})
+    const e=await f.start('restricted',luna,'task',spawn)
+    const out=await f.collect(e)
+    assert.match(handback(out),/plan|dontAsk|無法確認/)
+    assert.deepEqual((await f.collect({...e,index:1})).map(c=>c.kind),['stop'])
+    assert.equal(f.opened.length,0)
+    assert.equal(f.questions.length,1)
+  }
+})
+test('No mode fails closed. Handback enforcement delivers the original reason without relaunching',async()=>{
+  const f=fixture()
+  f.engine.error=true
+  const e={agentId:'no-mode',turnId:'one',text:'task',index:0}
+  f.rows.push({id:e.agentId,type:luna})
+  await f.run('turn.start',e)
+  const original=await f.collect(e)
+  assert.match(original[0].text,/無法確認 Claude 權限模式/)
+  assert.equal(handback(await f.collect({...e,index:1})),original[0].text.trim())
+  assert.deepEqual((await f.collect({...e,index:2})).map(x=>x.kind),['stop'])
+  assert.equal(f.questions.length,0)
+  assert.equal(f.opened.length,0)
+})
+test('Live background Luna reads engine mode, writes a test marker and accepts a mid-task steer',
+  {skip:process.env.LUNA_BACKGROUND_LIVE!=='1'},async()=>{
+  const f=fixture(true)
+  f.engine.mode='auto'
+  const agentId='background000001'
+  f.rows.push({id:agentId,type:luna})
+  const key=randomUUID().slice(0,8)
+  const e={agentId,turnId:'live',index:0,text:'Remember this session tag '+key+'. In this empty test folder, run the single PowerShell command Set-Content -LiteralPath ./marker.txt -Value START. Then as a separate command run Start-Sleep -Seconds 4 to allow steering. Finally overwrite marker.txt with END unless interrupted. Report your status. Do not access other files, use the network or delegate.'}
+  await f.run('turn.start',e)
+  const out=[]
+  let steered=false
+  const marker=()=>join(f.procs.get(1).cwd,'marker.txt')
+  try{
+    for await(const chunk of f.step(e)){
+      out.push(chunk)
+      if(!steered&&chunk.text?.includes('命令 · 完成 · exit 0')){
+        assert.equal(readFileSync(marker(),'utf8').replace(/^\uFEFF/,'').trim(),'START')
+        const response=await f.run('session.send',{to:agentId,origin:{kind:'model'},text:'Change the upcoming final write. Set marker.txt to PINEAPPLE instead of END. Include ACK-831 in the final report.'},()=>({isDelivered:true}))
+        assert.ok(response.isDelivered)
+        steered=true
+      }
+    }
+    assert.ok(steered)
+    assert.ok(out.some(c=>c.text?.includes('Codex 已收到插話')))
+    assert.match(handback(out),/ACK-831/)
+    assert.equal(readFileSync(marker(),'utf8').replace(/^\uFEFF/,'').trim(),'PINEAPPLE')
+    await f.run('turn.complete',e)
+    f.rows[0].type='general-purpose'
+    const follow={...e,turnId:'resume',text:'What session tag did I give you? Reply only with that tag. Do not use tools.'}
+    await f.run('turn.start',follow)
+    const result=await f.collect(follow)
+    assert.ok(handback(result).includes(key),handback(result).slice(0,160))
+    assert.equal(f.sent.at(-1).kind,'resume')
+    await f.run('turn.complete',follow)
+    assert.equal(f.opened.length,1)
+  }finally{
+    if(f.procs.has(1))try{unlinkSync(marker())}catch{}
+    await f.run('session.end')
+  }
+})
+test('Live Gemini Helium steering and same-session continuation after host relabeling',
+  {skip:process.env.GEMINI_BACKGROUND_LIVE!=='1'},async()=>{
+  const f=fixture(true)
+  f.engine.mode='auto'
+  const key=randomUUID().slice(0,8)
+  const e=await f.start('agy002244',helium,'Remember this session tag '+key+'. Reply with a numbered list of ten short English greetings. Do not use tools, files, commands or delegation.')
+  const out=[]
+  try{
+    let sent=false
+    for await(const part of f.step(e)){
+      out.push(part)
+      if(!sent&&part.kind==='text'&&!part.text.startsWith('▸')&&part.text.trim()){
+        await f.run('session.send',{origin:{kind:'model'},to:e.agentId,text:'New instruction: finish your answer by printing ACK-652. Do not use tools.'},()=>({isDelivered:true}))
+        sent=true
+      }
+    }
+    await f.run('turn.complete',e)
+    assert.ok(sent)
+    assert.ok(handback(out).includes('ACK-652'),handback(out).slice(-140))
+    f.rows.push({id:e.agentId,type:'general-purpose'})
+    const follow={...e,turnId:'resume',text:'What was my session tag? Only reply with the tag. No tools.'}
+    await f.run('turn.start',follow)
+    const result=await f.collect(follow)
+    assert.ok(handback(result).includes(key),handback(result).slice(0,150))
+    assert.equal(f.opened.length,1)
+    await f.run('turn.complete',follow)
+  }finally{await f.run('session.end')}
+})
+test('Agent descriptions map shortcuts unambiguously and status separates registered from running',async()=>{
+  const f=fixture()
+  await f.run('session.start')
+  const status=await f.run('native-extern-subagent')
+  assert.match(status.text,/已註冊 6 個/)
+  assert.match(status.text,/目前沒有執行中/)
+  for(const [alias,full] of [['luna6',luna],['helium',helium]]){
+    const hits=f.agents.filter(a=>a.description.toLowerCase().includes(alias))
+    assert.deepEqual(hits.map(a=>'native-extern-subagent:'+a.name),[full])
+    assert.ok(hits[0].description.includes(full))
+    assert.ok(status.text.split('\n').some(line=>line.startsWith(full)&&line.includes(alias)))
+  }
+  assert.equal(f.opened.length,0)
+})
+test('All-agents lists types across sources without dispatch or exposing sessions, and respects offer exclusions',async()=>{
+  const f=fixture()
+  await f.run('session.start')
+  f.rows.push({id:'unrelated',type:'running-task',description:'private'})
+  f.engine.custom=[{agentType:'repo-review',source:'projectSettings'},{agentType:'more:audit',source:'plugin'},{agentType:luna,source:'plugin'}]
+  const first=await f.run('all-agents')
+  assert.match(first.text,/尚未確認/)
+  assert.match(first.text,/general-purpose/)
+  for(const [agent,source,isOffered] of [['NewBuiltin','built-in',true],['more:audit','plugin',false],[helium,'plugin',false]]){
+    const result=await f.run('agent.offer',{agent,source},()=>({isOffered}))
+    assert.equal(result.isOffered,isOffered)
+  }
+  const current=await f.run('all-agents')
+  assert.deepEqual(current,await f.run('native-extern-subagent',{args:'agents'}))
+  assert.equal(current.isTextDisplayOnly,true)
+  assert.match(current.text,/repo-review/)
+  assert.match(current.text,/NewBuiltin/)
+  assert.doesNotMatch(current.text,/more:audit|running-task|private|尚未確認|gemini-helium/)
+  assert.equal(current.text.split(luna).length,2)
+  assert.equal(f.opened.length,0)
+})
+test('Claude owns the main conversation and native agents, no routing or permission hooks',async()=>{
+  const f=fixture()
+  await f.run('session.start')
+  assert.deepEqual(f.agents.map(a=>a.name),['gpt','gpt-luna','gemini','gemini-carbon','gemini-helium','gemini-hydrogen'])
+  for(const name of ['ui.render','prompt.submit','tool.judge','classic.PreToolUse','agent.report'])assert.ok(!f.hooks[name])
+  for(const e of [{turnId:'primary'},await f.start('h','general-purpose','test')]){
+    await f.run('turn.start',e)
+    assert.equal((await f.collect(e))[0].text,'native')
+  }
+  assert.equal(f.opened.length,0)
+  for(const a of f.agents){
+    assert.ok(!a.tools.includes('SubagentHandback'))
+    if(a.name.startsWith('gpt'))assert.deepEqual(a.tools,[])
+  }
+})
+for(const real of [false,true])test(real?'Live low-cost independent Luna and Helium':'Two simultaneous native children return to the right parent',{skip:real&&process.env.NATIVE_AGENT_LIVE!=='1'},async()=>{
+  const f=fixture(real)
+  await f.run('session.start')
+  const tasks=['Compute 19 times 27. Reply only L= followed by the number.','Compute 23 times 31. Reply only G= followed by the number.'].map(t=>t+' Use no tools, files, commands or delegation.')
+  const agents=await Promise.all([f.start('l',luna,tasks[0]),f.start('g',helium,tasks[1])])
+  const expected=['L=513','G=713']
+  const models=['gpt-6-luna','gemini-helium-low']
+  expected.forEach((text,i)=>f.queue.set(models[i],[{kind:'text',text},{kind:'done'}]))
+  try{
+    const replies=await Promise.all(agents.map(f.collect))
+    assert.equal(f.opened.length,2)
+    for(const [i,out] of replies.entries()){
+      const answer=out.filter(v=>v.kind==='text').map(v=>v.text).join('').trim()
+      assert.ok(answer.endsWith(expected[i]))
+      assert.equal(out.find(v=>v.kind==='tool').name,'SubagentHandback')
+      assert.equal(JSON.parse(out.find(v=>v.kind==='input').json).message,expected[i])
+    }
+    assert.equal(f.sent.length,2)
+    for(const r of f.sent)assert.deepEqual(f.opened[r.token-1].slice(-2),[models[tasks.indexOf(r.text)],'child'])
+  }finally{for(const e of agents)await f.run('turn.complete',e);await f.run('session.end')}
+  assert.deepEqual(f.closed.sort(),[1,2])
+})
+for(const type of [luna,helium])test(type+' routes only addressed coordinator messages to a running child and stops on completion',async()=>{
+  const f=fixture(),e=await f.start('child123456',type,'one')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'ok'},{kind:'done'}])
+  const stream=f.step(e)
+  await stream.next()
+  const msg={agentId:e.agentId,origin:{kind:'coordinator'},text:'two'}
+  await f.run('session.receive',{...msg,origin:{kind:'peer'}})
+  await f.run('session.receive',{...msg,agentId:'other'})
+  await f.run('session.receive',msg)
+  for await(const _ of stream){}
+  await f.run('turn.complete',e)
+  await f.run('session.receive',msg)
+  assert.deepEqual(f.sent.map(x=>x.text),['one','two'])
+  assert.equal(f.sent[1].kind,'steer')
+})
+test('Neither provider can turn an external message into a native project tool',async()=>{
+  const f=fixture(),e=await f.start('one',luna,'task','default')
+  f.queue.set(1,[{kind:'tool',name:'Bash',ref:'a',input:{command:'test'}}])
+  const blocked=await f.collect(e)
+  assert.equal(blocked.some(x=>x.kind==='tool'),false)
+  assert.match(blocked.at(-2).text,/已停止/)
+  assert.equal(f.sent.length,1)
+  const g=await f.start('two',helium,'task')
+  f.queue.set(2,[{kind:'permission',detail:'test',ref:'p'},{kind:'tool',name:'Bash'}])
+  const out=await f.collect(g)
+  assert.equal(f.sent.at(-1).allowed,false)
+  assert.deepEqual(out.filter(c=>c.kind==='tool').map(c=>c.name),['SubagentHandback'])
+  assert.match(handback(out),/已停止/)
+})
+test('Codex starts only for approved tasks. Session grant expires via forget. Plan cannot write.',async()=>{
+  const f=fixture()
+  f.choices.push('拒絕','本會話允許這個專案','拒絕')
+  const task=async(id,mode)=>{
+    f.queue.set(f.opened.length+1,[{kind:'text',text:'ok'},{kind:'done'}])
+    const e=await f.start(id,luna,'task',mode)
+    await f.collect(e)
+    await f.run('turn.complete',e)
+  }
+  await task('first')
+  assert.equal(f.opened.length,0)
+  await task('second')
+  await task('third')
+  await task('fourth','plan')
+  assert.equal(f.opened.length,2)
+  assert.equal(f.questions.length,2)
+  await f.run('native-extern-subagent',{args:'forget'})
+  await task('fifth')
+  assert.equal(f.opened.length,2)
+  assert.equal(f.questions.length,3)
+})
+test('Project authorization from the composer requires an explicit UI choice and starts no worker',async()=>{
+  const f=fixture()
+  const authorize=kind=>f.run('native-extern-subagent',{args:'authorize',origin:{kind}})
+  await authorize('coordinator')
+  assert.equal(f.questions.length,0)
+  f.choices.push('拒絕','本會話允許這個專案')
+  await authorize('composer')
+  assert.match((await f.run('native-extern-subagent')).text,/尚未記住/)
+  await authorize('composer')
+  assert.match((await f.run('native-extern-subagent')).text,/本會話已授權/)
+  assert.equal(f.opened.length,0)
+  await f.run('session.end')
+  assert.match((await f.run('native-extern-subagent')).text,/尚未記住/)
+})
+test('Activity stays visible but out of the native handback and cannot become an answer',async()=>{
+  const f=fixture()
+  const e=await f.start('test',luna,'task')
+  f.queue.set(1,[{kind:'activity',text:'review start'},{kind:'text',text:'OK'},{kind:'done'}])
+  const out=await f.collect(e)
+  assert.ok(out.some(c=>c.text?.includes('review start')))
+  assert.equal(JSON.parse(out.find(x=>x.kind==='input').json).message,'OK')
+  const second=await f.start('test2',luna,'next')
+  f.queue.set(2,[{kind:'activity',text:'progress'},{kind:'done'}])
+  const missing=await f.collect(second)
+  assert.match(JSON.parse(missing.find(x=>x.kind==='input').json).message,/沒有收到/)
+  assert.ok(missing.some(c=>c.text?.includes('沒有收到')))
+})
+test('Workspace sandbox, verified OpenAI policy and MCP isolation are required',()=>{
+  const cwd=process.cwd(),model='gpt-6-luna'
+  const req=threadOptions(cwd,model)
+  assert.equal(req.dynamicTools,undefined)
+  assert.equal(req.sandbox,'workspace-write')
+  assert.equal(req.approvalsReviewer,'auto_review')
+  const sandbox={type:'workspaceWrite',networkAccess:false,writableRoots:[]}
+  const session={...req,sandbox}
+  assertPolicy(session,cwd,model)
+  for(const change of [{approvalPolicy:'never'},{approvalsReviewer:'user'},{cwd:tmpdir()},{model:'other'},
+    {sandbox:{type:'dangerFullAccess'}},{sandbox:{...sandbox,networkAccess:true}},
+    {sandbox:{...sandbox,writableRoots:[tmpdir()]}},{runtimeWorkspaceRoots:[tmpdir()]}])
+    assert.throws(()=>assertPolicy({...session,...change},cwd,model))
+  assert.deepEqual(disableServers([{name:'example',enabled:true}]),['-c','mcp_servers.example.enabled=false'])
+  assert.throws(()=>disableServers([{name:'invalid.name'}]))
+  checkInventory({data:[{runtimeStatus:'disabled',tools:{}}]})
+  assert.throws(()=>checkInventory({data:[{runtimeStatus:'ready'}]}))
+  assert.throws(()=>checkInventory({data:[],nextCursor:'next'}))
+})
+test('Review decisions must be native, complete, and scoped to this thread and turn',()=>{
+  const base={threadId:'thread',turnId:'turn',reviewId:'r',action:{type:'command'},decisionSource:'agent'}
+  const events=[]
+  const digest=()=>progressTracker('thread','turn',text=>events.push(text))
+  const start='item/autoApprovalReview/started',end='item/autoApprovalReview/completed'
+  const ok={...base,review:{status:'approved'}}
+  const track=digest()
+  track('item/agentMessage/delta',{...base,delta:'approved'})
+  track(end,{...ok,turnId:'other'})
+  track(end,{...ok,threadId:'other'})
+  assert.equal(events.length,0)
+  track(start,base)
+  assert.throws(()=>track('turn/completed',base))
+  track(end,ok)
+  track(end,ok)
+  track('turn/completed',base)
+  assert.equal(events.length,3)
+  assert.match(events.at(-1),/核准 1 次/)
+  for(const status of ['denied','timedOut','aborted',undefined])
+    assert.throws(()=>digest()(end,{...base,review:{status}}))
+  assert.throws(()=>digest()(end,{...ok,decisionSource:'unknown'}))
+})
+test('A native stop closes the worker, and a stale steer cannot reach another agent',async()=>{
+  const f=fixture(),e=await f.start('work123456',luna,'start')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'working'}])
+  const stream=f.step(e)
+  await stream.next()
+  await stream.next()
+  const input={origin:{kind:'composer'},args:'123456 update'}
+  await f.run('codex-steer',input)
+  await f.run('turn.complete',{...e,isAborted:true})
+  await f.run('codex-steer',input)
+  assert.deepEqual(f.sent.map(x=>x.kind),['prompt','steer','cancel'])
+  assert.deepEqual(f.closed,[1])
+  await stream.return()
+})
+async function agentFixture(model='gemini-4-neon-low',extra=[]){
+  const sent=[],events=[]
+  const ss={cwd:process.cwd(),model,servers:[],emit:x=>events.push(x)}
+  const configOptions=[
+    {id:'mode',currentValue:'default',options:[{value:'default'}]},
+    {id:'model',currentValue:'gemini-4-carbon',options:[{value:'gemini-4-neon'},{value:'gemini-4-carbon'},...extra.map(value=>({value}))]},
+    {id:'thought_level',currentValue:'high',options:[{value:'low'},{value:'high'}]}
+  ]
+  const agent=new GeminiSession({...ss,write(msg){
+    sent.push(msg)
+    const answer=result=>queueMicrotask(()=>agent.receive({id:msg.id,result}))
+    if(msg.method==='initialize')answer({protocolVersion:1})
+    if(msg.method==='session/new')answer({sessionId:'local',configOptions})
+    if(msg.method==='session/set_config_option'){
+      configOptions.find(o=>o.id===msg.params.configId).currentValue=msg.params.value
+      answer({configOptions})
+    }
+  }})
+  await agent.open()
+  const update=(update,sessionId='local')=>agent.receive({method:'session/update',params:{sessionId,update}})
+  const finish=(id,stopReason='end_turn')=>agent.receive({id,result:{stopReason}})
+  return {agent,sent,events,update,finish}
+}
+
+test('ACP streams only public messages, sends original text and steers the same live session',async()=>{
+  const {agent,sent,events,update,finish}=await agentFixture()
+  assert.deepEqual(sent.filter(m=>m.method==='session/set_config_option').map(m=>m.params.value),['gemini-4-neon','low'])
+  const first=agent.prompt('first')
+  const id=sent.at(-1).id
+  assert.deepEqual(sent.at(-1).params,{sessionId:'local',prompt:[{type:'text',text:'first'}]})
+  update({sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'hidden'}})
+  update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'other'}},'elsewhere')
+  update({sessionUpdate:'tool_call',toolCallId:'t',title:'Inspect project',status:'in_progress',rawInput:{private:'hidden'}})
+  assert.equal(events[0].kind,'activity')
+  const amended=agent.prompt('amend',true)
+  const id2=sent.at(-1).id
+  assert.equal(sent.at(-1).params.sessionId,'local')
+  finish(id)
+  await first
+  assert.equal(agent.running,1)
+  assert.ok(!events.some(x=>x.kind==='done'))
+  update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'revised'}})
+  finish(id2)
+  await amended
+  assert.deepEqual(events.slice(1),[{kind:'text',text:'revised'},{kind:'done'}])
+  assert.doesNotMatch(JSON.stringify(events),/hidden|other/)
+  assert.equal(await agent.prompt('too late',true),false)
+  const more=agent.prompt('followup')
+  assert.equal(sent.filter(m=>m.method==='session/new').length,1)
+  finish(sent.at(-1).id)
+  await more
+})
+test('ACP never opts into persistent approval, rejects unknown requests and cancels outstanding permissions',async()=>{
+  const {agent,sent,events,finish}=await agentFixture()
+  const prompt=agent.prompt('task')
+  const original=sent.at(-1).id
+  function ask(id,sessionId='local',options=[{kind:'allow_always',optionId:'all'},{kind:'allow_once',optionId:'yes'},{kind:'reject_once',optionId:'no'}]){
+    agent.receive({method:'session/request_permission',id,params:{sessionId,toolCall:{title:'Test',rawInput:{action:'example'}},options}})
+  }
+  ask(31)
+  agent.decide(events.at(-1).ref,false)
+  assert.equal(sent.at(-1).result.outcome.optionId,'no')
+  ask(32)
+  agent.decide(events.at(-1).ref,true)
+  assert.equal(sent.at(-1).result.outcome.optionId,'yes')
+  ask(33,'elsewhere')
+  assert.equal(sent.at(-1).result.outcome.outcome,'cancelled')
+  ask(34,'local',[{kind:'allow_always',optionId:'all'}])
+  assert.equal(sent.at(-1).result.outcome.outcome,'cancelled')
+  agent.receive({id:35,method:'fs/write_text_file',params:{}})
+  assert.equal(sent.at(-1).error.code,-32601)
+  ask(36)
+  agent.cancel()
+  assert.equal(sent.at(-2).result.outcome.outcome,'cancelled')
+  assert.equal(sent.at(-1).method,'session/cancel')
+  finish(original,'cancelled')
+  await prompt
+  assert.equal(events.at(-1).kind,'done')
+})

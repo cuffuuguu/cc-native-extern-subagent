@@ -1,0 +1,524 @@
+const google=id=>id?.startsWith('agy:')
+const modelId=id=>google(id)?id.slice(4):id
+const modes=['default','acceptEdits','auto','plan','dontAsk','bypassPermissions']
+function restricted(mode){return mode==='plan'||mode==='dontAsk'}
+function modeName(mode){return modes.includes(mode)?mode:mode?'未知':'缺值'}
+async function resolveMode($,state){
+  // A child can start before agent.spawn resolves. A resumed child may
+  // have no spawn event at all. Read the host state afresh for each turn.
+  let engine
+  try{engine=(await $.state.get({plugin:'engine',key:'mode'})).value}catch{}
+  const spawn=state.spawnMode
+  state.engineMode=engine
+  state.auto=engine==='auto'||spawn==='auto'
+  if(restricted(engine)||restricted(spawn)){
+    state.mode=restricted(engine)?engine:spawn
+  }else if((engine&&!modes.includes(engine))||(spawn&&!modes.includes(spawn))){
+    state.mode=null
+  }else{
+    state.mode=engine||spawn||null
+  }
+  state.diagnostic=state.agentId.slice(-6)+' · '+state.source+' · 派工 '+modeName(spawn)+' · 引擎 '+modeName(engine)
+}
+const aliases={'gpt-luna':'luna6 / Luna 6 / Luna / GPT Luna','gemini-helium':'helium / Gemini Helium'}
+const namespace='native-extern-subagent:'
+// Before the first model turn, agent.offer may not have run. These are
+// reference names from this build's local SDK initialize, not user agents.
+const builtinsByVersion={'2.1.358':['claude','Explore','general-purpose','Plan','statusline-setup','web-fetch']}
+async function catalog($,registered,offers,notes){
+  const groups=new Map(),entries=new Map()
+  let custom
+  try{custom=(await $.session.usage({breakdown:'summary'})).context.breakdown?.agents}catch{}
+  if(Array.isArray(custom)){
+    for(const a of custom)entries.set(a.agentType,a.source)
+  }
+  for(const [agent,value] of offers){
+    if(value===false)entries.delete(agent)
+    else if(value==='built-in'||!Array.isArray(custom)||entries.has(agent))entries.set(agent,value)
+  }
+  for(const name of registered.keys()){
+    const type=namespace+name
+    if(offers.get(type)!==false)entries.set(type,'plugin')
+  }
+  const fallback=!Array.from(offers.values()).includes('built-in')
+  if(fallback){
+    try{
+      const {version}=await $.session.version()
+      for(const name of builtinsByVersion[version]||[]){
+        if(!entries.has(name)&&!offers.has(name))entries.set(name,'reference')
+      }
+    }catch{}
+  }
+  for(const [type,source] of entries){
+    if(!type)continue
+    const name=type.startsWith(namespace)?type.slice(namespace.length):''
+    const entry=registered.get(name)
+    const model=entry?.label
+    const group=model?(google(entry.route)?'Google · agy':'OpenAI · Codex'):source==='built-in'?'Claude 內建':source==='reference'?'本機引擎內建參考（本會話尚未確認）':
+      source==='plugin'?'其他外掛':'專案與個人設定'
+    if(!groups.has(group))groups.set(group,[])
+    groups.get(group).push(model?type+' · '+model+(aliases[name]?'（'+aliases[name]+'）':''):type)
+  }
+  const rows=['子代理類型 · 不啟動任務或查詢訂閱額度',...notes]
+  for(const [title,values] of groups)rows.push(title+'（'+values.length+'）\n'+values.sort().map(v=>'• '+v).join('\n'))
+  if(fallback)rows.push('尚未收到完整的內建代理清單。主對話送出一般訊息後可再查詢。')
+  if(!Array.isArray(custom))rows.push('無法取得完整的自訂清單，僅列出已知類型。')
+  return {text:rows.join('\n\n'),isTextDisplayOnly:true}
+}
+function agentDescription(name,model,provider){
+  const names=aliases[name]?' ('+aliases[name]+')':''
+  return model+names+' via '+provider+'. Use native-extern-subagent:'+name+' only when explicitly requested. Send only the delegated task and approved excerpts, no secrets or transcripts.'
+}
+async function loadAgents($,registered,notes,refresh){
+  let cache,inventory={}
+  notes.length=0
+  try{cache=await $.store.get('agy-catalog-v1')}catch{}
+  const cached=!refresh&&Array.isArray(cache?.rows)&&cache.rows.length&&Date.now()-cache.time<3600000
+  try{
+    const result=await $.process.run(['node.exe',$.plugin.root+'/inventory.mjs',cached?'--local':'--agy'],
+      {timeoutMs:16000,env:{NODE_OPTIONS:'',NODE_PATH:'',OPENAI_API_KEY:'',CODEX_API_KEY:'',ANTHROPIC_API_KEY:'',ANTHROPIC_AUTH_TOKEN:'',GEMINI_API_KEY:'',GOOGLE_API_KEY:''}})
+    inventory=JSON.parse(result.stdout)
+  }catch{}
+  if(cached)inventory.agy=cache.rows
+  else if(inventory.agy?.length){
+    try{await $.store.set('agy-catalog-v1',{time:Date.now(),rows:inventory.agy})}catch{}
+  }
+  for(const source of ['codex','agy']){
+    const agy=source==='agy',rows=inventory[source]
+    if(!Array.isArray(rows)){
+      notes.push(source+' 目錄未取得。請確認登入後使用 /native-extern-subagent refresh。')
+      continue
+    }
+    const seen=new Set()
+    for(const item of rows){
+      const {name,id,label}=item
+      if(!/^[a-z0-9][a-z0-9-]{0,60}$/.test(name)||!/^[a-z0-9][a-z0-9._-]{0,85}$/.test(id)||
+          !/^[a-zA-Z0-9. ()_-]{1,80}$/.test(label)||seen.has(name))continue
+      if(agy&&(!/^(gemini|claude|gpt)-/.test(id)||/orchestrator/.test(id)))continue
+      const route=agy?'agy:'+id:id
+      const old=registered.get(name)
+      if(old&&google(old.route)!==agy)continue
+      seen.add(name)
+      if(old?.route===route&&old.label===label)continue
+      const provider=agy?'Google Antigravity ACP':'OpenAI Codex'
+      const description=agentDescription(name,label,provider)+(agy?' Starts in an empty directory, via Google subscription only.':' Codex runs project tools with Auto-review. Never retry an action blocked by Claude.')
+      try{
+        // SubagentHandback is injected at runtime, never in the declared allow-list.
+        const reg=await $.agent.register({name,description,tools:agy?['Read']:[],omitClaudeMd:true,
+          prompt:'This is an external subagent via '+provider+'. If the integration is unavailable, report the failure. Do not impersonate another model.'})
+        registered.set(name,{route,label,dispose:reg?.dispose})
+      }catch{notes.push('註冊失敗 · '+name)}
+    }
+    for(const [name,item] of registered){
+      if(google(item.route)===agy&&!seen.has(name)){
+        await item.dispose?.()
+        registered.delete(name)
+      }
+    }
+  }
+}
+async function closeChannel($,state){
+  const token=state.token
+  state.closed=true
+  state.token=null
+  state.live=false
+  state.queued=[]
+  if(token)try{await $.process.close({token})}catch{}
+}
+async function writeLine($,state,data){
+  await $.process.send({token:state.token,text:JSON.stringify(data)+'\n'})
+}
+async function readLine($,state){
+  while(!state.buffer.includes('\n')){
+    const part=await $.process.read({token:state.token})
+    if(part.exit)throw Error(google(state.model)?'Antigravity 已結束，請檢查 agy 版本及 Google 登入。':'Codex 程序已退出，請檢查 Codex 安裝和登入狀態。')
+    if(part.stream==='stdout')state.buffer+=part.text
+    if(state.buffer.length>4000000)throw Error('回覆區塊過大。')
+  }
+  const cut=state.buffer.indexOf('\n')
+  const data=JSON.parse(state.buffer.slice(0,cut))
+  state.buffer=state.buffer.slice(cut+1)
+  return data
+}
+async function authorizeProject($,grant,cwd,state){
+  const one='允許這一次',session='本會話允許這個專案'
+  const task=state?'\n任務：'+JSON.stringify(state.prompt.slice(0,1000))+(state.prompt.length>1000?'（已截短）':''):'\n適用於本會話接下來交辦的所有 GPT 子代理。'
+  const question='專案：'+JSON.stringify(cwd)+
+    '\nCodex 可執行命令、讀寫專案，操作結果會送往 OpenAI。沙箱已允許的操作可直接執行，需額外權限時由 OpenAI 審核，可能允許沙箱外操作。Claude 不逐項審核。'+task+
+    '\n交給 '+(state?state.model:'Codex')+' 及 OpenAI Auto-review？'
+  let answer
+  try{answer=await $.ui.ask(question,state?['拒絕',one,session]:['拒絕',session])}
+  catch{throw Error('無法顯示授權視窗。請在本機 Claude 主對話使用 /native-extern-subagent authorize。')}
+  if(answer!==session&&!(state&&answer===one))throw Error('未取得 Codex 專案授權，沒有啟動。')
+  if(cwd!==await $.session.cwd()||state?.closed)throw Error('工作目錄或任務已變更。')
+  if(answer===session)grant.cwd=cwd
+}
+async function startChild($,state,grant){
+  if(state.lost)throw Error('原外部工作階段已中斷，無法續跑。請重新派工。')
+  if(!state.prompt?.trim()||state.prompt.length>120000)throw Error('請交辦一個獨立、簡短的文字任務。')
+  const agy=google(state.model)
+  const cwd=await $.session.cwd()
+  if(state.resuming&&(!state.token||state.cwd!==cwd))throw Error('原工作階段或目錄不符，無法續跑。')
+  if(!agy){
+    if(!state.mode)throw Error('無法確認 Claude 權限模式，未啟動 Codex。'+state.diagnostic+'。')
+    if(restricted(state.mode))throw Error('Claude 權限模式 '+state.mode+' 不允許啟動可寫入的 Codex 工作階段。')
+    if(grant.cwd!==cwd)await authorizeProject($,grant,cwd,state)
+  }
+  if(state.closed)throw Error('任務已結束。')
+  if(!state.resuming){
+    state.cwd=cwd
+    const child=await $.process.open({argv:['node.exe',$.plugin.root+(agy?'/antigravity.mjs':'/bridge.mjs'),modelId(state.model),'child'],
+      cwd,env:{NODE_OPTIONS:'',NODE_PATH:'',OPENAI_API_KEY:'',CODEX_API_KEY:'',ANTHROPIC_API_KEY:'',ANTHROPIC_AUTH_TOKEN:'',GEMINI_API_KEY:'',GOOGLE_API_KEY:''}})
+    state.token=child.token
+  }
+  if(state.closed){await closeChannel($,state);throw Error('任務已結束。')}
+  await writeLine($,state,{kind:state.resuming?'resume':'prompt',text:state.prompt})
+  state.prompt=null
+}
+async function steer($,state,text){
+  if(!state||state.closed||state.finished||state.lost||!text?.trim()||text.length>120000)return false
+  if(!state.live){
+    if(state.queued.length>=4)return false
+    state.queued.push(text)
+    return true
+  }
+  try{await writeLine($,state,{kind:'steer',text});return true}catch{return false}
+}
+const body=text=>String(text||'').replace(/^The coordinator sent a message while you were working:\s*/,'').trim()
+function takeEcho(binding,text){
+  const i=binding?.echoes.findIndex(msg=>msg.text===body(text))??-1
+  if(i<0)return false
+  binding.echoes.splice(i,1)
+  return true
+}
+async function address($,children,to){
+  if(children.has(to))return children.get(to)
+  if(!to||!children.size)return
+  const named=(await $.agent.list()).filter(row=>row.name===to)
+  if(named.length===1)return children.get(named[0].id)
+}
+async function remember($,id,route){
+  // Remember only the identity, never a credential, prompt or process
+  // handle. An unloaded plugin cannot attach to the original process.
+  try{await $.store.set('external-agent:'+id,{model:route.model,title:route.title})}catch{}
+}
+async function lostBinding($,id){
+  try{
+    const marker=await $.store.get('external-agent:'+id)
+    if(marker?.model&&marker.title)return {...marker,lost:true,echoes:[]}
+  }catch{}
+}
+async function previousType($,id){
+  // Only identify a previous launch. Never forward history to a provider.
+  try{
+    const rows=await $.session.messages({last:128})
+    if(Array.isArray(rows))for(const row of rows){
+      const use=row.toolUses?.find(t=>t.tool==='Agent'&&t.agentId===id)
+      const type=use?.input?.subagent_type
+      if(type?.startsWith(namespace))return type
+    }
+  }catch{}
+}
+async function askOnce($,question){
+  try{return await $.ui.ask(question,['拒絕','允許這一次'])==='允許這一次'}catch{return false}
+}
+
+export function register(on){
+  const spawns=new Map(),children=new Map()
+  const bindings=new Map(),parked=new Map()
+  const started=new Map(),diagnostics=[]
+  const grant={cwd:null}
+  const registered=new Map(),offers=new Map(),notes=[]
+  const childModel=type=>type?.startsWith(namespace)?registered.get(type.slice(namespace.length))?.route:null
+  on('agent.offer',async ($,e,next)=>{
+    const answer=await next(e)
+    if(!e.agentId)offers.set(e.agent,answer.isOffered?e.source:false)
+    return answer
+  })
+  on('session.start',async ($,e,next)=>{
+    registered.clear()
+    offers.clear()
+    grant.cwd=null
+    await $.command.register({name:'native-extern-subagent',description:'子代理清單、狀態與本會話的 Codex 專案授權',argumentHint:'agents | refresh | status | authorize | forget | release'})
+    await $.command.register({name:'all-agents',description:'列出本會話的子代理類型、外部模型與簡稱'})
+    await $.command.register({name:'codex-steer',immediate:true,description:'向執行中的 GPT 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
+    await $.command.register({name:'gemini-steer',immediate:true,description:'向執行中的 Gemini 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
+    await loadAgents($,registered,notes,false)
+    return next(e)
+  })
+
+  on('command.run',{command:'all-agents'},async $=>catalog($,registered,offers,notes))
+  on('command.run',{command:'native-extern-subagent'},async ($,e)=>{
+    if(e.args?.trim()==='release'){
+      if(!['composer','sdk'].includes(e.origin?.kind))return {text:'請由本機主對話操作。',isTextDisplayOnly:true}
+      for(const s of Array.from(parked.values())){
+        if(parked.get(s.agentId)!==s)continue
+        parked.delete(s.agentId)
+        s.route.lost=true
+        s.route.echoes=[]
+        await closeChannel($,s)
+      }
+      return {text:'已關閉閒置的外部連線。已釋放的代理需重新派工。',isTextDisplayOnly:true}
+    }
+    if(e.args?.trim()==='refresh'){
+      if(children.size)return {text:'請等外部子代理結束再更新清單。',isTextDisplayOnly:true}
+      await loadAgents($,registered,notes,true)
+      return catalog($,registered,offers,notes)
+    }
+    if(e.args?.trim()==='agents')return catalog($,registered,offers,notes)
+    if(e.args?.trim()==='authorize'){
+      if(!['composer','sdk'].includes(e.origin?.kind))return {text:'請在本機對話手動確認。',isTextDisplayOnly:true}
+      try{
+        const cwd=await $.session.cwd()
+        await authorizeProject($,grant,cwd,null)
+        return {text:'本會話已授權 Codex 使用專案 '+cwd+'。可用 /native-extern-subagent forget 清除。',isTextDisplayOnly:true}
+      }catch(err){return {text:err.message,isTextDisplayOnly:true}}
+    }
+    if(e.args?.trim()==='forget'){
+      grant.cwd=null
+      return {text:'已清除會話授權。執行中的子代理請在原生面板停止。',isTextDisplayOnly:true}
+    }
+    const names=Array.from(children.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
+    const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
+    const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+item.label+(aliases[name]?'（'+aliases[name]+'）':''))
+    return {text:['0.10.1 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+      'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
+      names.length?'執行中：'+names.join('、'):'目前沒有執行中的外部子代理。',
+      ...(idle.length?['可續跑：'+idle.join('、')]:[]),
+      ...diagnostics].join('\n'),isTextDisplayOnly:true}
+  })
+  on('command.run',{command:'codex-steer'},async ($,e)=>{
+    if(!['composer','sdk'].includes(e.origin?.kind))return {text:'請從本機輸入欄操作。'}
+    const active=Array.from(children.values()).filter(s=>!s.closed&&!s.finished&&!google(s.model))
+    const args=e.args.trim()
+    const match=/^([a-f0-9]{6})\s+([\s\S]+)/i.exec(args)
+    const matches=match?active.filter(s=>s.agentId.slice(-6)===match[1]):active
+    if(matches.length!==1)return {text:active.length?'請指定任務尾碼：'+active.map(s=>s.agentId.slice(-6)).join('、'):'沒有正在執行的 GPT 子代理。'}
+    return {text:await steer($,matches[0],match?match[2]:args)?'已送往 Codex，請在子代理面板確認。':'未送出。'}
+  })
+  on('command.run',{command:'gemini-steer'},async ($,e)=>{
+    if(!['composer','sdk'].includes(e.origin?.kind))return {text:'請從本機輸入欄操作。'}
+    const live=Array.from(children.values()).filter(s=>!s.closed&&!s.finished&&google(s.model))
+    const args=e.args.trim()
+    const match=/^([a-f0-9]{6})\s+([\s\S]+)/i.exec(args)
+    const matches=match?live.filter(s=>s.agentId.slice(-6)===match[1]):live
+    if(matches.length!==1)return {text:live.length?'請指定任務尾碼：'+live.map(s=>s.agentId.slice(-6)).join('、'):'沒有正在執行的 Gemini 子代理。'}
+    return {text:await steer($,matches[0],match?match[2]:args)?'已送往 Gemini 子代理。':'未送出。'}
+  })
+  function identity(type){
+    const model=childModel(type)
+    if(!model)return
+    const entry=registered.get(type.slice(namespace.length))
+    return {model,title:entry.label+' · '+(google(model)?'agy':'Codex'),echoes:[]}
+  }
+  on('agent.spawn',async ($,e,next)=>{
+    const id=e.resume?.agentId
+    const bound=id&&(bindings.get(id)||await lostBinding($,id))
+    if(id&&!bound&&await previousType($,id))
+      return {deny:'這是舊外掛建立的外部任務，原連線已結束。請重新派工。'}
+    const selected=identity(e.subagentType)
+    const route=bound||selected
+    if(bound?.lost)return {deny:bound.title+' 原工作階段已中斷。請重新派工，不會改用 Claude。'}
+    if(bound&&selected&&bound.model!==selected.model)return {deny:'續跑的模型與原代理不符。'}
+    if(!route&&e.subagentType?.startsWith(namespace))return {deny:'外部型號已不可用，未改用 Claude。'}
+    if(id&&!bound&&selected)return {deny:'找不到原外部工作階段，請重新派工。'}
+    const prior=id?started.get(id):undefined
+    const description=route&&!id&&!e.workflow?(route.title+' ｜ '+String(e.description||'子代理任務')).slice(0,150):null
+    const result=await next(description?{...e,description}:e)
+    if(route&&result.agentId&&!result.deny&&started.get(result.agentId)===prior){
+      spawns.set(result.agentId,{route,prompt:e.prompt,spawnMode:e.permissionMode,source:id?'續跑派工':'agent.spawn'})
+    }
+    return result
+  })
+  on('turn.start',async ($,e,next)=>{
+    const id=e.agentId
+    if(!id)return next(e)
+    let spec=spawns.get(id),route=bindings.get(id)
+    if(!route&&!spec){
+      const row=(await $.agent.list()).find(a=>a.id===id)
+      spec=spawns.get(id)
+      route=await lostBinding($,id)||spec?.route||identity(row?.type)
+      if(!route&&row?.type?.startsWith(namespace))route={model:row.type,title:row.type,echoes:[],lost:true}
+      if(!route&&row?.type==='general-purpose'){
+        const original=await previousType($,id)
+        if(original)route={model:original,title:original,echoes:[],lost:true}
+      }
+    }
+    route=route||spec?.route
+    if(!route)return next(e)
+    const known=bindings.has(id)
+    spawns.delete(id)
+    started.set(id,e.turnId)
+    if(!known){
+      bindings.set(id,route)
+      await remember($,id,route)
+    }
+    const previous=children.get(id)
+    const prompt=spec?.prompt||e.text
+    if(known&&takeEcho(route,prompt)){
+      // A native inbox wake for an instruction already sent via the live
+      // transport must not re-run it or dispatch to the host model.
+      route.echoTurn=e.turnId
+      return next(e)
+    }
+    if(previous&&previous.turnId!==e.turnId){
+      if(!previous.finished||previous.closed)await closeChannel($,previous)
+      else parked.set(id,previous)
+    }
+    const idle=parked.get(id)
+    parked.delete(id)
+    const state={agentId:id,turnId:e.turnId,model:route.model,title:route.title,route,
+      prompt,source:spec?.source||(known?'續跑':'agent.list'),spawnMode:spec?.spawnMode,
+      resuming:known,lost:route.lost||(known&&!idle?.token),
+      token:idle?.token||null,cwd:idle?.cwd,live:false,buffer:idle?.buffer||'',queued:[]}
+    children.set(id,state)
+    await resolveMode($,state)
+    if(!google(state.model)){
+      diagnostics.push(state.diagnostic)
+      if(diagnostics.length>4)diagnostics.shift()
+    }
+    return next(e)
+  })
+  // SendMessage is queued by the host. Once it accepts a local send, relay
+  // immediately instead of waiting for the recipient's next model step.
+  on('session.send',async ($,e,next)=>{
+    if(e.agentId||e.origin?.kind!=='model'||!e.text?.trim())return next(e)
+    const state=await address($,children,e.to)
+    if(!state||state.finished||state.closed)return next(e)
+    const delivery={text:body(e.text)}
+    const route=state.route
+    route.sending=route.sending||[]
+    route.sending.push(delivery)
+    try{
+      const result=await next(e)
+      if(result.isDelivered&&!delivery.received&&children.get(state.agentId)===state&&await steer($,state,e.text)){
+        route.echoes.push(delivery)
+        if(route.echoes.length>32)route.echoes.shift()
+      }
+      return result
+    }finally{
+      route.sending=route.sending.filter(item=>item!==delivery)
+    }
+  })
+  on('session.receive',async ($,e,next)=>{
+    if(e.agentId&&e.origin?.kind==='coordinator'&&!e.origin.plugin){
+      const route=bindings.get(e.agentId)
+      if(takeEcho(route,e.text))return {consumed:'Already routed to the external subagent'}
+      const sending=route?.sending?.find(x=>!x.received&&x.text===body(e.text))
+      if(sending)sending.received=true
+      if(await steer($,children.get(e.agentId),e.text))return {consumed:'Delivered to the active external subagent'}
+    }
+    return next(e)
+  })
+  on('turn.step',async function*($,e,next){
+    const {turnId,index,agentId}=e
+    const state=agentId&&children.get(agentId)
+    const route=agentId&&bindings.get(agentId)
+    if(!agentId||(!state&&!route&&!spawns.has(agentId)))return yield* next(e)
+    if(!state||state.turnId!==turnId||route?.echoTurn===turnId){
+      const answer=route?.echoTurn===turnId?'':(route?.title||'外部代理')+' 工作階段無法配對，已停止，未改用 Claude。'
+      if(answer)yield {kind:'text',index:0,text:answer}
+      yield {kind:'stop',stopReason:'end_turn',usage:null}
+      return {turnId,index,answer,stopReason:'end_turn',toolUses:[],usage:null}
+    }
+    const agy=google(state.model)
+    let answer='',report='',stopReason='end_turn',toolUses=[]
+    // Claude may ask again specifically to deliver the final report.
+    // Never start a second external run for the same turn.
+    if(index!==0){
+      if(state.finalReport&&!state.handedBack){
+        const input={message:state.finalReport}
+        state.handedBack=true
+        yield {kind:'tool',index:0,name:'SubagentHandback',id:'toolu_report_'+turnId}
+        yield {kind:'input',index:0,json:JSON.stringify(input)}
+        toolUses=[{name:'SubagentHandback',input}]
+        stopReason='tool_use'
+      }
+      yield {kind:'stop',stopReason,usage:null}
+      return {turnId,index,answer,toolUses,stopReason,usage:null}
+    }
+    try{
+      await startChild($,state,grant)
+      const heading='▸ '+state.title+' · '+agentId.slice(-6)+(state.resuming?' · 續跑':'')+'\n\n'
+      answer+=heading
+      yield {kind:'text',index:0,text:heading}
+      while(true){
+        const m=await readLine($,state)
+        if(m.kind==='error')throw Error(m.message)
+        if(m.kind==='ready'){
+          state.live=true
+          for(const text of state.queued.splice(0))await writeLine($,state,{kind:'steer',text})
+          continue
+        }
+        if(m.kind==='activity'&&m.text){
+          const text='\n\n▸ '+m.text+'\n\n'
+          answer+=text
+          yield {kind:'text',index:0,text}
+          continue
+        }
+        if(agy&&m.kind==='activity')continue
+        if(agy&&m.kind==='permission'){
+          const ok=await askOnce($,'Google Antigravity 子代理請求執行以下操作。請核對內容。\n'+m.detail)
+          await writeLine($,state,{kind:'permission-result',ref:m.ref,allowed:ok&&state.live})
+          continue
+        }
+        if(m.kind==='done'){
+          state.live=false
+          state.finished=true
+          if(!report.trim())throw Error('沒有收到公開文字。')
+          break
+        }
+        if(m.kind==='text'){
+          answer+=m.text
+          report+=m.text
+          yield {kind:'text',index:0,text:m.text}
+        }else throw Error('外部子代理傳回不支援的操作。')
+      }
+    }catch(error){
+      await closeChannel($,state)
+      const text='\n\n'+state.title+' 子代理已停止。'+String(error.message||error).slice(0,280)+' 未改用其他模型。'
+      state.finished=true
+      report=text.trim()
+      answer+=text
+      yield {kind:'text',index:0,text}
+    }
+    state.finalReport=report
+    if(state.auto){
+      const input={message:report}
+      state.handedBack=true
+      yield {kind:'tool',index:1,name:'SubagentHandback',id:'toolu_report_'+turnId}
+      yield {kind:'input',index:1,json:JSON.stringify(input)}
+      toolUses=[{name:'SubagentHandback',input}]
+      stopReason='tool_use'
+    }
+    yield {kind:'stop',stopReason,usage:null}
+    return {turnId,index,answer,toolUses,stopReason,usage:null}
+  })
+  on('turn.complete',async ($,e,next)=>{
+    const state=e.agentId&&children.get(e.agentId)
+    if(state&&state.turnId===e.turnId){
+      children.delete(e.agentId)
+      if(e.isAborted||e.reason==='error'||!state.finished||state.closed||!state.token){
+        if(e.isAborted&&state.token)try{await writeLine($,state,{kind:'cancel'})}catch{}
+        await closeChannel($,state)
+        state.route.lost=true
+      }else{
+        state.finalReport=null
+        parked.set(e.agentId,state)
+      }
+    }
+    return next(e)
+  })
+  on('session.end',async ($,e,next)=>{
+    grant.cwd=null
+    for(const state of children.values())await closeChannel($,state)
+    for(const state of parked.values())await closeChannel($,state)
+    parked.clear()
+    bindings.clear()
+    children.clear()
+    spawns.clear()
+    started.clear()
+    diagnostics.length=0
+    return next(e)
+  })
+}
