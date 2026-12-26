@@ -2,7 +2,7 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows + Linux · Experimental · v0.13.2 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.13.3 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 > [!IMPORTANT]
 > **Set Codex speed before your first Codex task in every new Claude session.** For standard speed, enter `/codex-speed default`. Without a selection, the plugin inherits your Codex settings, which may already enable acceleration.
@@ -37,13 +37,15 @@ Codex receives the request through [turn/start](https://learn.chatgpt.com/docs/a
 
 ## Follow a child in Background tasks
 
-Open the child's native task in Claude. Its running row previews recent public text. The plugin posts a system notice to that child's transcript when Codex finishes a public commentary message or Gemini moves from a public message to a tool. Long excerpts keep the last 1,800 characters. The plugin leaves the main prompt clear, even with many concurrent tasks. Use `/native-extern-subagent status` to inspect recent public updates on demand.
+Open the child's native task in Claude. When Codex finishes a public commentary message or Gemini moves from public text to a tool, the plugin ends that display step and continues reading the same provider process. Updates arrive one message at a time. A final-only answer has no interim text. Check the running task row or `/native-extern-subagent status` for recent public text.
 
-Routine command events, exit codes, raw terminal output and private reasoning stay out of the conversation. Permission prompts, steering acknowledgements and fatal errors remain visible. A final-only answer has no interim text. Some clients buffer transcripts or hide notices, which can persist in history. Check the running row or status command on these clients. Claude controls the built-in **Model** field. It can show the host model. The task title identifies the external route and requested effort.
+The local read-only `mcp__native-extern-subagent__progress` tool acknowledges each step. It accepts no arguments, runs no commands, grants no permissions and sends no input to the provider. Some clients count receipts as tool calls or display them in expanded views. Hosts that do not support this tool or buffer the transcript may show some updates only at the end.
+
+Routine command events, raw terminal output and private reasoning stay out of the conversation. Permission prompts, steering acknowledgements and fatal errors remain visible. Claude controls the built-in **Model** field. It can show the host model. The task title identifies the external route and requested effort.
 
 ## Updates and connectivity
 
-Claude handles updates through the marketplace. Wait for active work and any follow-ups to finish before reloading, which closes provider connections. Status warns about untested Claude Code versions. Changes to the Mods interface can require a plugin update.
+Claude handles updates through the marketplace. Wait for active work and any follow-ups to finish **before updating or reloading**. A host can pick up an on-disk update without a manual reload, closing provider connections. If a worker stops unexpectedly, verify the project state before launching another task. Status warns about untested Claude Code versions. Changes to the Mods interface can require a plugin update.
 
 The Codex bridge stops waiting after 15 minutes without a turn event. A silent build may still time out. Check for partial changes before retrying.
 
@@ -175,9 +177,12 @@ From the repository root, run the offline checks with Node.js and the Claude Cod
 
 ```powershell
 node --test native-agents.test.mjs linux-transport.test.mjs
+node test-native-stream.mjs
 claude plugin test plugins/native-agents
 claude plugin validate plugins/native-agents
 claude plugin validate .claude-plugin/marketplace.json
 ```
+
+The stream test runs the real Claude Code Agent loop with a scripted coordinator and simulated provider in a disposable directory. It checks the timing of three child messages in the SDK event stream. It does not measure desktop rendering. Pass the Claude executable path as its first argument if needed.
 
 The [detailed guide](plugins/native-agents/README.md) explains opt-in live tests. They use real subscription quota. The platform-specific paths, model catalogs and supported host events may change between releases.

@@ -37,6 +37,7 @@ async function resolveMode($,state){
   state.diagnostic=state.agentId.slice(-6)+' · '+state.source+' · 派工 '+modeName(spawn)+' · 引擎 '+modeName(engine)
 }
 const aliases={'gpt-luna':'luna6 / Luna 6 / Luna / GPT Luna','gemini-helium':'helium / Gemini Helium'}
+const progressTool='mcp__native-extern-subagent__progress'
 const namespace='native-extern-subagent:'
 const shortText=(value,limit)=>String(value||'').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(-limit)
 function permissionText(text){
@@ -136,7 +137,7 @@ function agentDescription(name,model,provider){
   const names=aliases[name]?' ('+aliases[name]+')':''
   return model+names+' via '+provider+'. Use native-extern-subagent:'+name+' only when explicitly requested. Send only the delegated task and approved excerpts, no secrets or transcripts.'
 }
-async function loadAgents($,registered,notes,refresh){
+async function loadAgents($,registered,notes,refresh,checkpoint){
   let cache,inventory={}
   notes.length=0
   try{
@@ -183,7 +184,7 @@ async function loadAgents($,registered,notes,refresh){
         agy?' Starts in an empty directory, via Google subscription only.':' Codex runs project tools with Auto-review. Never retry an action blocked by Claude.')
       try{
         // SubagentHandback is injected at runtime, never in the declared allow-list.
-        const reg=await $.agent.register({name,description,tools:agy&&!gemini(route)?['Read']:[],omitClaudeMd:true,
+        const reg=await $.agent.register({name,description,tools:[...(agy&&!gemini(route)?['Read']:[]),...(checkpoint?[progressTool]:[])],omitClaudeMd:true,
           prompt:'This is an external subagent via '+provider+'. If the integration is unavailable, report the failure. Do not impersonate another model.'})
         registered.set(name,{route,label,speeds,efforts,variants:item.variants,dispose:reg?.dispose})
       }catch{notes.push('註冊失敗 · '+name)}
@@ -335,6 +336,15 @@ async function askOnce($,question){
   try{return await $.ui.ask(permissionText(question),['拒絕','允許這一次'])==='允許這一次'}catch{return false}
 }
 
+// The progress text itself is a normal assistant message. Collapse only
+// this plugin's empty receipt in compact views. Keep errors and details.
+function receiptRow($,e,next){
+  const p=e.props
+  if(p.tool!==progressTool||p.isExpanded||p.isErrored||p.isInterrupted||p.isRunning||p.output!=='已接收進度')return next(e)
+  const {Box}=$.ui.resolve(e)
+  return Box({children:[]})
+}
+
 export function register(on){
   let speed='inherit'
   const calls=new Map()
@@ -343,6 +353,21 @@ export function register(on){
   const started=new Map(),diagnostics=[]
   const grant={cwd:null,gemini:null,speedReminder:true}
   const registered=new Map(),offers=new Map(),notes=[]
+  // A completed step makes the host publish an assistant message to the
+  // child transcript. The receipt is local, has no inputs or side effects
+  // and cannot request a provider action or authorize any tool.
+  let checkpoint=false
+  on('tool.offer',{tool:'mcp__native-extern-subagent__progress'},($,e,next)=>
+    e.agentId&&(bindings.has(e.agentId)||e.subagentType?.startsWith(namespace))?next(e):{isOffered:false})
+  on('tool.call',{tool:'mcp__native-extern-subagent__progress'},($,e)=>{
+    const state=e.agentId&&children.get(e.agentId)
+    if(!state||state.closed||state.finished||!state.receipt||state.receipt!==e.tool_use_id)
+      return {deny:'沒有對應的子代理進度。'}
+    state.receipt=null
+    return {result:'已接收進度'}
+  })
+  on('ui.render',{component:'ToolUse'},receiptRow)
+  on('ui.render',{component:'ToolResult'},receiptRow)
   on('ui.render',{component:'AgentRow'},($,e,next)=>{
     const p=e.props
     const state=children.get(p.id)
@@ -371,7 +396,14 @@ export function register(on){
     await $.command.register({name:'all-agents',description:'列出本會話的子代理類型、外部模型與簡稱'})
     await $.command.register({name:'codex-steer',immediate:true,description:'向執行中的 GPT 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
     await $.command.register({name:'gemini-steer',immediate:true,description:'向執行中的 Gemini 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
-    await loadAgents($,registered,notes,false)
+    checkpoint=false
+    try{
+      const reg=await $.tool.register({name:'progress',title:'子代理進度',
+        description:'Local receipt for one public progress message from this external child only.',
+        inputSchema:{type:'object',properties:{},additionalProperties:false},isReadOnly:true,isConcurrencySafe:true})
+      checkpoint=reg.tool===progressTool
+    }catch{} // Older hosts can still use the task row and the final report.
+    await loadAgents($,registered,notes,false,checkpoint)
     return next(e)
   })
 
@@ -402,7 +434,7 @@ export function register(on){
     }
     if(e.args?.trim()==='refresh'){
       if(children.size)return {text:'請等外部子代理結束再更新清單。',isTextDisplayOnly:true}
-      await loadAgents($,registered,notes,true)
+      await loadAgents($,registered,notes,true,checkpoint)
       return catalog($,registered,offers,notes)
     }
     if(e.args?.trim()==='agents')return catalog($,registered,offers,notes)
@@ -428,7 +460,7 @@ export function register(on){
       (s.stage==='等待 agy 操作授權'?s.stage:s.preview||s.stage)+(s.noticeFailed?'（子代理通知未送達）':''))
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+catalogLabel(item)+(aliases[name]?'（'+aliases[name]+'）':'')+' · 推理 '+effortList(item))
-    return {text:['0.13.2 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    return {text:['0.13.3 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
       'Codex 速度 · '+speedLabels[speed]+'（/codex-speed）',
       ...(grant.speedReminder&&Array.from(registered.values()).some(m=>!google(m.route))?[speedTip]:[]),
@@ -541,7 +573,7 @@ export function register(on){
     const idle=parked.get(id)
     parked.delete(id)
     const state={agentId:id,turnId:e.turnId,model:route.target||route.model,title:route.title,route,speed,
-      stage:'等待授權或啟動',preview:'',partial:'',lastDraw:0,
+      checkpoint,stage:'等待授權或啟動',preview:'',partial:'',lastDraw:0,
       prompt,source:spec?.source||(known?'續跑':'agent.list'),spawnMode:spec?.spawnMode,
       resuming:known,lost:route.lost||(known&&!idle?.token),
       token:idle?.token||null,cwd:idle?.cwd,workspaceMode:idle?.workspaceMode,live:false,buffer:idle?.buffer||'',queued:[]}
@@ -600,7 +632,7 @@ export function register(on){
     let answer='',report='',messageStart=0,stopReason='end_turn',toolUses=[]
     // Claude may ask again specifically to deliver the final report.
     // Never start a second external run for the same turn.
-    if(index!==0){
+    if(index!==0&&state.nextIndex!==index){
       if(state.finalReport&&!state.handedBack){
         const input={message:state.finalReport}
         state.handedBack=true
@@ -613,19 +645,44 @@ export function register(on){
       return {turnId,index,answer,toolUses,stopReason,usage:null}
     }
     try{
-      await startChild($,state,grant)
-      stage($,state,state.resuming?'正在續跑':'正在連線')
-      const heading='▸ '+state.title+' · '+agentId.slice(-6)+(state.resuming?' · 續跑':'')+'\n\n'
-      answer+=heading
-      yield {kind:'text',index:0,text:heading}
+      if(index===0){
+        await startChild($,state,grant)
+        stage($,state,state.resuming?'正在續跑':'正在連線')
+        const heading='▸ '+state.title+' · '+agentId.slice(-6)+(state.resuming?' · 續跑':'')+'\n\n'
+        answer+=heading
+        yield {kind:'text',index:0,text:heading}
+      }else{
+        // If the host did not deliver our receipt, fall back to buffered
+        // output without retrying it, relaunching or changing permissions.
+        state.nextIndex=null
+        if(state.receipt){state.checkpoint=false;state.receipt=null}
+      }
       while(true){
-        const m=await readLine($,state)
+        const m=state.pendingPermission||await readLine($,state)
+        state.pendingPermission=null
         if(m.kind==='error')throw Error(m.message)
         if(m.kind==='ready'){
           state.live=true
           for(const text of state.queued.splice(0))await writeLine($,state,{kind:'steer',text})
           stage($,state,'執行中')
           continue
+        }
+        // Desktop buffers child text until the step ends. Commit each public
+        // message before reading the next event, keeping this process and its
+        // unread buffer alive. No tool data or private reasoning is included.
+        const boundary=(!agy&&m.kind==='messageEnd'&&m.phase==='commentary')||
+          (m.kind==='activity'&&m.boundary)||(agy&&m.kind==='permission')
+        if(boundary&&state.live&&state.partial.trim()&&state.checkpoint){
+          if(m.kind==='permission')state.pendingPermission=m
+          state.partial=''
+          state.nextIndex=index+1
+          state.receipt='toolu_progress_'+turnId+'_'+index
+          yield {kind:'tool',index:1,name:progressTool,id:state.receipt}
+          yield {kind:'input',index:1,json:'{}'}
+          toolUses=[{name:progressTool,input:{}}]
+          stopReason='tool_use'
+          yield {kind:'stop',stopReason,usage:null}
+          return {turnId,index,answer,toolUses,stopReason,usage:null}
         }
         if(!agy&&m.kind==='messageEnd'){
           if(m.phase==='commentary'){
@@ -679,7 +736,10 @@ export function register(on){
       }
     }catch(error){
       await closeChannel($,state)
-      const text='\n\n'+state.title+' 子代理已停止。'+String(error.message||error).slice(0,280)+' 未改用其他模型。'
+      const reason=String(error.message||error).slice(0,280)
+      const detail=reason.includes('$.process(')&&reason.includes('aborted')?
+        'Claude 回報外部程序連線中止。已完成的操作可能仍保留，請先核對工作區。':''
+      const text='\n\n'+state.title+' 子代理已停止。'+detail+reason+' 未改用其他模型。'
       state.finished=true
       report=text.trim()
       answer+=text
@@ -705,6 +765,7 @@ export function register(on){
       children.delete(e.agentId)
       state.preview=''
       state.partial=''
+      state.pendingPermission=null
       redraw($)
       if(e.isAborted||e.reason==='error'||!state.finished||state.closed||!state.token){
         if(e.isAborted&&state.token)try{await writeLine($,state,{kind:'cancel'})}catch{}

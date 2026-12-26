@@ -115,7 +115,7 @@ async function start(){
   createInterface({input:child.stdout}).on('line',line=>{
     try{handle(JSON.parse(line))}catch(e){fail(e instanceof SyntaxError?'無法解析 Codex 回應。':e.message)}
   })
-  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.13.2'},capabilities:{experimentalApi:true}})
+  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.13.3'},capabilities:{experimentalApi:true}})
   send({method:'initialized'})
   const {account}=await call('account/read',{refreshToken:false})
   if(account?.type!=='chatgpt')throw Error('請先用 ChatGPT 登入 Codex。本外掛不使用 API 金鑰。')

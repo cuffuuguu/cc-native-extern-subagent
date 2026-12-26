@@ -2,6 +2,7 @@ import {test,expect} from 'claude-code/testing'
 
 async function loadTestCatalog($,on){
   const specs=[]
+  on('tool.register',(_,e)=>({value:{tool:'mcp__native-extern-subagent__'+e.name}}))
   on('store.get',()=>({value:undefined}))
   on('process.run',()=>({value:{exitCode:0,stderr:'',stdout:JSON.stringify({
     codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna',speeds:['priority'],efforts:['low','high']}],
@@ -15,8 +16,8 @@ async function loadTestCatalog($,on){
   on('session.start',(_,e)=>({cwd:e.cwd}))
   await $.session.start({cwd:'/tmp/nes-test'})
   expect(specs.length).toBe(2)
-  expect(specs[0].tools).toEqual([])
-  expect(specs[1].tools).toEqual([])
+  expect(specs[0].tools).toEqual(['mcp__native-extern-subagent__progress'])
+  expect(specs[1].tools).toEqual(['mcp__native-extern-subagent__progress'])
 }
 
 test('Background launch without spawn metadata checks engine mode and returns authorization failure once',async ($,on)=>{
@@ -83,7 +84,7 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
     const begin=reads++%2===0
     const boundary=gemini?{kind:'activity',boundary:true,text:'agy command'}:{kind:'messageEnd',phase:'commentary'}
     // Assert that delivery precedes even reading the final answer.
-    if(!begin)expect(notices.length).toBe(reads/2)
+    if(!begin)expect(notices.length).toBe(0)
     const items=begin?[{kind:'ready'},{kind:'text',text:'checking '},{kind:'text',text:'the change'},boundary,
       {kind:'activity',text:'Codex command finished'}]:[{kind:'text',text:'hi'},{kind:'done'}]
     return {value:{stream:'stdout',text:items.map(m=>JSON.stringify(m)).join('\n')+'\n'}}
@@ -93,15 +94,22 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
   await loadTestCatalog($,on)
   for(const turnId of ['initial','resumed']){
     await $.turn.start({agentId,turnId,text:turnId})
-    for await(const p of $.turn.step({agentId,turnId,index:0,messageCount:1,model:'test'})){
-      parts.push(p)
-      if(turnId==='initial'&&p.text==='hi'){
-        expect(notices[0].message.content[0].text).toMatch(/checking the change/)
-        expect(parts.some(part=>part.text?.includes('command'))).toBe(false)
-        await $.session.send({origin:{kind:'model'},to:agentId,text:'new detail'})
-        expect(sent.map(m=>m.kind)).toEqual(['prompt','steer'])
-      }
+    const first=[]
+    for await(const p of $.turn.step({agentId,turnId,index:0,messageCount:1,model:'test'}))first.push(p)
+    const receipt=first.find(p=>p.kind==='tool')
+    expect(first.filter(p=>p.kind==='text').map(p=>p.text).join('')).toMatch(/checking the change/)
+    expect(receipt.name).toBe('mcp__native-extern-subagent__progress')
+    expect(first.at(-1).stopReason).toBe('tool_use')
+    expect(reads).toBe(turnId==='initial'?1:3)
+    const ack=await $.tool.call({tool:receipt.name,agentId,tool_use_id:receipt.id})
+    expect(ack.result).toBe('已接收進度')
+    if(turnId==='initial'){
+      await $.session.send({origin:{kind:'model'},to:agentId,text:'new detail'})
+      expect(sent.map(m=>m.kind)).toEqual(['prompt','steer'])
     }
+    for await(const p of $.turn.step({agentId,turnId,index:1,messageCount:3,model:'test'}))parts.push(p)
+    expect(parts.some(part=>part.text?.includes('command'))).toBe(false)
+    expect(JSON.parse(parts.filter(p=>p.kind==='input').at(-1).json).message).toBe('hi')
     await $.turn.complete({agentId,turnId,answer:'hi',isAborted:false,reason:'answer',durationMs:1})
     kind='general-purpose'
     if(turnId==='initial'){
@@ -110,9 +118,7 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
     }
   }
   expect(opens).toBe(1)
-  expect(notices.length).toBe(2)
-  expect(notices[0].agentId).toBe(agentId)
-  expect(notices[0].message.content[0].text).toMatch(/high/)
+  expect(notices.length).toBe(0)
   if(!gemini)expect(sent.map(m=>m.effort)).toEqual(['high',undefined,'high'])
   expect(sent.map(m=>m.kind)).toEqual(['prompt','steer','resume'])
   expect(parts.filter(p=>p.kind==='tool').map(p=>p.name)).toEqual(['SubagentHandback','SubagentHandback'])

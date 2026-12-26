@@ -14,7 +14,7 @@ import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {randomUUID} from 'node:crypto'
 
-function fixture(real=false){
+function fixture(real=false,stream=false){
   const hooks={},agents=[],sent=[],opened=[],closed=[],queue=new Map(),procs=new Map(),rows=[]
   const root=fileURLToPath(new URL('./plugins/native-agents',import.meta.url))
   const questions=[],choices=[],notices=[]
@@ -23,7 +23,7 @@ function fixture(real=false){
     agy:agyRows('gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-helium-medium\tGemini Helium (Medium)\ngemini-helium-high\tGemini Helium (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)')
   }}
   const testProject=real?mkdtempSync(join(tmpdir(),'agy-workspace-')):root
-  const $={plugin:{root},store:new Map(),session:{cwd:async()=>engine.cwd||testProject,version:async()=>({version:engine.version||'2.1.358'}),
+  const $={plugin:{root},tool:stream?{register:async spec=>({tool:'mcp__native-extern-subagent__'+spec.name})}:undefined,store:new Map(),session:{cwd:async()=>engine.cwd||testProject,version:async()=>({version:engine.version||'2.1.358'}),
     append:async m=>engine.denyNotices?{deny:'unavailable'}:notices.push(m),usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
     state:{get:async ref=>{
       assert.deepEqual(ref,{plugin:'engine',key:'mode'})
@@ -65,7 +65,7 @@ function fixture(real=false){
       },
       async close({token}){closed.push(token);procs.get(token)?.p.stdin.end()}
     }}
-  register((event,...args)=>{hooks[args[0]?.command||args[0]?.component||event]=args.at(-1)})
+  register((event,...args)=>{hooks[event==='tool.call'&&args[0]?.tool===progressTool?'progress.call':args[0]?.command||args[0]?.component||event]=args.at(-1)})
   let ready
   const run=async(name,e={},next=x=>x)=>{
     if(!ready)ready=hooks['session.start']($,{},x=>x)
@@ -90,6 +90,64 @@ function fixture(real=false){
   return {restart:()=>hooks['session.start']($,{},e=>e),hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store,testProject,notices}
 }
 const luna='native-extern-subagent:gpt-luna',helium='native-extern-subagent:gemini-helium'
+const progressTool='mcp__native-extern-subagent__progress'
+const ack=(f,e,id)=>f.run('progress.call',{agentId:e.agentId,tool:progressTool,tool_use_id:id})
+async function runNativeSteps(f,e){
+  const steps=[]
+  for(let index=0;index<30;index++){
+    const out=await f.collect({...e,index})
+    steps.push(out)
+    const tool=out.find(p=>p.kind==='tool')
+    if(tool?.name!==progressTool)return steps
+    assert.equal((await ack(f,e,tool.id)).result,'已接收進度')
+  }
+  assert.fail('Repeated progress without completion')
+}
+test('Parallel native receipts stay bound to their child and cannot perform a project action',async()=>{
+  const f=fixture(false,true)
+  const one=await f.start('first',luna,'test')
+  const two=await f.start('second',helium,'test')
+  for(const token of [1,2])f.queue.set(token,[{kind:'ready'},{kind:'text',text:'work'+token},{kind:'activity',boundary:true,text:'hidden command'},{kind:'text',text:'end'+token},{kind:'done'}])
+  const [a,b]=await Promise.all([f.collect(one),f.collect(two)])
+  assert.equal(f.questions.length,2)
+  const id=a.find(p=>p.name===progressTool).id
+  assert.ok((await ack(f,two,id)).deny)
+  assert.equal((await ack(f,one,id)).result,'已接收進度')
+  assert.ok((await ack(f,one,id)).deny)
+  assert.equal((await ack(f,two,b.find(p=>p.name===progressTool).id)).result,'已接收進度')
+  assert.equal(handback(await f.collect({...one,index:1})),'end1')
+  assert.equal(handback(await f.collect({...two,index:1})),'end2')
+  assert.equal(f.questions.length,2)
+  assert.deepEqual(f.sent.map(m=>m.kind),['prompt','prompt'])
+  assert.equal(f.notices.length,0)
+})
+test('Gemini permission after a progress boundary is handled once and defaults to rejection',async()=>{
+  const f=fixture(false,true)
+  const e=await f.start('permission',helium,'test')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'checking'},{kind:'permission',ref:'p1',detail:'demo'},{kind:'text',text:'declined'},{kind:'done'}])
+  const steps=await runNativeSteps(f,e)
+  assert.equal(steps.length,2)
+  assert.equal(f.questions.length,2)
+  assert.equal(handback(steps[1]),'declined')
+  assert.deepEqual(f.sent.map(m=>[m.kind,m.allowed]),[['prompt',undefined],['permission-result',false]])
+})
+test('Stopping between steps closes the worker and a stale progress receipt is refused',async()=>{
+  const f=fixture(false,true),e=await f.start('stop',luna,'task')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'checking'},{kind:'messageEnd',phase:'commentary'}])
+  const out=await f.collect(e)
+  await f.run('turn.complete',{...e,isAborted:true})
+  assert.ok((await ack(f,e,out.find(p=>p.name===progressTool).id)).deny)
+  assert.deepEqual(f.sent.map(m=>m.kind),['prompt','cancel'])
+  assert.deepEqual(f.closed,[1])
+})
+test('No receipt from host degrades to buffered output without relaunching',async()=>{
+  const f=fixture(false,true),e=await f.start('unack',luna,'task')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'first'},{kind:'messageEnd',phase:'commentary'},{kind:'text',text:'second'},{kind:'messageEnd',phase:'commentary'},{kind:'text',text:'ok'},{kind:'messageEnd',phase:'final_answer'},{kind:'done'}])
+  assert.ok((await f.collect(e)).some(t=>t.name===progressTool))
+  assert.equal(handback(await f.collect({...e,index:1})),'ok')
+  assert.equal(f.sent.length,1)
+  assert.equal(f.opened.length,1)
+})
 test('Effort comes only from the provider catalog and the native Agent options',()=>{
   assert.deepEqual(effortOptions({supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'},'ultra','persistent','high']}),['medium','high'])
   const m={id:'gpt-6-luna',efforts:['low','medium']}
@@ -476,18 +534,17 @@ test('No mode fails closed. Handback enforcement delivers the original reason wi
 })
 for(const type of [luna,helium])test('Live interim message before completion · '+type,
   {skip:process.env.NATIVE_PANEL_LIVE!=='1'},async()=>{
-  const f=fixture(true)
+  const f=fixture(true,true)
   f.engine.mode='auto'
   const wait=process.platform==='linux'?'sleep 3':'Start-Sleep -Seconds 3'
   const e=await f.start('probe',type,'This is a progress display test. First send a public progress message saying START-482. Next run only the single command "'+wait+'" once, to test a delay. Finally answer with END-741. Do not read or write any files, connect to the network or delegate.','auto','low')
-  let delivered=false
-  f.engine.observe=async m=>{
-    if(m.kind==='text'&&m.text.includes('END')||m.kind==='done')
-      delivered ||= f.notices.some(n=>n.agentId==='probe'&&n.message.content[0].text.includes('START-482'))
-  }
   try{
-    const out=await f.collect(e)
-    assert.ok(delivered,'No public START message was posted before completion')
+    const steps=await runNativeSteps(f,e)
+    const out=steps.at(-1)
+    assert.ok(steps.length>=2,'No separate progress step before completion')
+    assert.match(steps[0].filter(m=>m.kind==='text').map(m=>m.text).join(''),/START-482/)
+    assert.equal(f.opened.length,1)
+    assert.deepEqual(f.sent.map(m=>m.kind),['prompt'])
     assert.match(handback(out),/END-741/)
     assert.doesNotMatch(JSON.stringify(out),/命令 · |exit 0/)
   }finally{

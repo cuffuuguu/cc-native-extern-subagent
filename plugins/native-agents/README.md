@@ -1,4 +1,4 @@
-# Native Extern Subagent 0.13.2 · Claude 原生子代理
+# Native Extern Subagent 0.13.3 · Claude 原生子代理
 
 > [!IMPORTANT]
 > **每個新會話第一次派工給 Codex 前，請務必先設定速度。** 使用標準速度請輸入 `/codex-speed default`。未指定時會沿用 Codex 原本的設定，可能已開啟加速。
@@ -27,13 +27,13 @@ GPT 的等級透過 [Codex turn/start](https://learn.chatgpt.com/docs/app-server
 
 ### 在子代理裡看進度
 
-打開 Claude 的「背景任務」，選擇要看的子代理。執行中的任務列會預覽該代理最近的公開文字。Codex 結束一段公開進度訊息時，或 Gemini 已說明進度並開始使用工具時，外掛會立即把那段話以系統通知送到該子代理對話。長段落只預覽末尾 1,800 個字元。主對話輸入框上方不再顯示代理清單。也可按需輸入 `/native-extern-subagent status` 查看各代理最近的公開文字。
+打開 Claude 的「背景任務」，選擇要看的子代理。Codex 完成一段公開進度，或 Gemini 在說明進度後開始使用工具時，外掛會把該段文字單獨交給 Claude，再沿用原本的外部工作階段繼續。這是分段顯示，模型只給最終答案時不會有中途文字。背景任務列和 `/native-extern-subagent status` 也能查看最近的公開文字。
 
-外掛不顯示例行命令、結束碼、原始命令輸出或私密推理。授權請求、插話確認和導致任務停止的錯誤仍會顯示。模型只給最終答案時，中途沒有文字可顯示。通知可能隨對話保留。部分客戶端會延後顯示子代理對話或隱藏系統通知，這時可看背景任務列或查詢狀態。詳細頁的「模型」欄由 Claude 控制，仍可能顯示主代理型號。外掛要求的外部模型、來源與指定強度以任務標題為準。
+為了讓 Claude 在工作結束前顯示訊息，外掛會在段落之間使用本機唯讀工具 `mcp__native-extern-subagent__progress` 確認收件。它不接受參數、不執行命令、不授權操作，也不會把回條送給其他模型。部分介面可能把回條計入工具次數或顯示「子代理進度」。若宿主不支援回條或延後顯示，部分文字可能在最後才出現。外掛不顯示例行命令、原始命令輸出或私密推理。授權請求、插話確認和導致任務停止的錯誤仍會顯示。詳細頁的「模型」欄由 Claude 控制，外部模型、來源及指定強度以任務標題為準。
 
 ### 更新與連線設定
 
-外掛透過 Claude 自訂市集更新，不會自行下載程式。建議等所有工作及續跑結束再更新，重載會切斷外部連線。Claude Code 的 Mods 介面可能隨版本變動。狀態指令會提示尚未測試的版本。這只是相容性提醒，無法自動修正上游介面變更。
+外掛透過 Claude 自訂市集更新，不會自行下載程式。**請等所有工作及續跑結束再更新或重載。** 即使未手動重載，桌面端仍可能偵測到磁碟上的更新並切斷外部連線。看到程序中止時，請先確認工作區和原任務狀態，避免重複執行。Claude Code 的 Mods 介面可能隨版本變動。狀態指令會提示尚未測試的版本。這只是相容性提醒，無法自動修正上游介面變更。
 
 Codex 連續 15 分鐘未收到回合事件時會停止等候。長時間沒有輸出的建置也可能觸發逾時，請先核對工作區再決定是否重跑。
 
@@ -100,7 +100,7 @@ Claude 的計畫模式、禁止詢問模式或無法確認權限時，不能啟�
 
 輸入 `/all-agents` 或 `/native-extern-subagent agents` 查看本會話的子代理清單。指令合併外掛註冊表、Claude 本機的自訂代理清單與引擎提供的代理類型，不會呼叫模型。依來源分組，外部代理另列模型與簡稱。若引擎尚未提供內建清單，已核對過的引擎版本會另列內建參考值。這不保證個別模型帳號、額度或授權均可用。
 
-外掛名稱與派工前綴已改為 `native-extern-subagent`。更新後在舊會話執行 `/reload-plugins`，請重新啟動一個 `native-extern-subagent:gpt-luna` 任務。原本的插話指令 `/codex-steer` 和 `/gemini-steer` 保留。GPT 的工具清單留空，只有回報階段使用 Claude 提供的 SubagentHandback。
+外掛名稱與派工前綴已改為 `native-extern-subagent`。更新後在舊會話執行 `/reload-plugins`，請重新啟動一個 `native-extern-subagent:gpt-luna` 任務。原本的插話指令 `/codex-steer` 和 `/gemini-steer` 保留。GPT 子代理可使用本機進度回條，回報階段使用 Claude 提供的 SubagentHandback。
 
 ### 外部子代理從哪裡來
 
@@ -190,5 +190,7 @@ Windows 使用者請安裝 Node.js，確認 Claude 的 PATH 能找到 `node.exe`
 在包含 .claude-plugin/marketplace.json 的根目錄執行 `node --test native-agents.test.mjs linux-transport.test.mjs`。明確設置環境變數 `NATIVE_AGENT_LIVE=1` 才會另跑兩次真實模型請求，使用各家訂閱額度。此測試模擬 Claude 的事件，不包含桌面端權限或視覺驗證。
 
 可在空白暫存工作區用 `node test-codex-review.mjs --live` 驗證讀寫與插話。加上 `--review` 改為測試單一輸出文字命令的額外權限審核。兩種測試各使用一次真實 Codex 回合。
+
+執行 `node test-native-stream.mjs` 會用實際 Claude Code 的 Agent 迴圈、模擬供應商及獨立暫存目錄，核對 SDK 的三段子代理訊息是否分時抵達。這項測試不會量測桌面版畫面更新。
 
 設定 `NATIVE_PANEL_LIVE=1` 可用兩家 CLI 各測一次中途回報，消耗訂閱額度，測試端模擬 Claude 的顯示介面。另可設定 `LUNA_BACKGROUND_LIVE=1` 或 `GEMINI_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，測試真實插話與續跑。`AGY_WORKSPACE_LIVE=1` 測試 Helium 在暫存專案執行命令、修改既有檔案、插話及續跑，`AGY_PERMISSION_LIVE=1` 則測試 Default 模式。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證派工與回報流程。
