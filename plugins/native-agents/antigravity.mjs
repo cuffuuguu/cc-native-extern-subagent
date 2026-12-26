@@ -1,13 +1,23 @@
 import {spawn,spawnSync} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {existsSync,mkdtempSync,rmSync} from 'node:fs'
-import {join} from 'node:path'
+import {isAbsolute,join,relative} from 'node:path'
 import {homedir,tmpdir} from 'node:os'
 import {GeminiSession,modelSpec} from './acp-session.mjs'
 
 const model=process.argv[2]
 if(process.argv[3]!=='child')throw Error('Expected an Antigravity subagent')
 modelSpec(model)
+// Only Gemini may use a project. Other models offered through Google
+// retain the original empty workspace. Never clean up a project path.
+const project=model.startsWith('gemini-')
+const mode=project?process.argv[5]:'default'
+const workspace=process.argv[6]
+if(project){
+  if(process.argv[4]!=='--project'||!['default','auto'].includes(mode)||
+    !workspace||!isAbsolute(workspace)||relative(process.cwd(),workspace)!=='')
+    throw Error('Gemini 專案參數或工作目錄不符。')
+}else if(process.argv.length!==4)throw Error('此 Google 模型只允許在暫存目錄工作。')
 const exe=join(homedir(),'AppData','Local','agy','bin','agy.exe')
 const allowed=/^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|WINDIR|TEMP|TMP|USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|USERNAME|USERDOMAIN|LOCALAPPDATA|APPDATA|PROGRAMDATA|PROGRAMFILES(\(X86\))?|SYSTEMDRIVE|LANG|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i
 const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>allowed.test(key)))
@@ -43,14 +53,14 @@ async function open(){
   modelSpec(model)
   deadline(60000)
   account()
-  scratch=mkdtempSync(join(tmpdir(),'gemini-worker-'))
-  const cwd=scratch
-  child=spawn(exe,['acp','--stdio','--include-default-customizations=false'],
+  if(!project)scratch=mkdtempSync(join(tmpdir(),'gemini-worker-'))
+  const cwd=project?process.cwd():scratch
+  child=spawn(exe,['acp','--stdio','--include-default-customizations=false',...(project?['--sandbox']:[])],
     {cwd,env,shell:false,windowsHide:true,stdio:['pipe','pipe','ignore']})
   child.once('exit',()=>fail(Error('Antigravity CLI 已結束，請檢查登入與版本。')))
   child.once('error',fail)
   child.stdin.on('error',fail)
-  acp=new GeminiSession({model,cwd,servers:[],
+  acp=new GeminiSession({model,cwd,mode,servers:[],
     write:msg=>child.stdin.write(JSON.stringify(msg)+'\n'),
     emit:event=>{
       if(event.kind==='done'){
@@ -64,6 +74,7 @@ async function open(){
   })
   await acp.open()
   ready=true
+  if(project)emit({kind:'activity',text:'Gemini · 目前專案 · agy '+(mode==='auto'?'Auto':'Default')+' · 已要求終端沙箱'})
 }
 async function receive(m){
   if(closing)return

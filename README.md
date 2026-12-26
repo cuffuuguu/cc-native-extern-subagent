@@ -2,20 +2,34 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows · Experimental · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows · Experimental · v0.11.0 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 This repository is a community Claude Code plugin marketplace. It is independent of Anthropic, OpenAI and Google.
 
 ## Before installing
 
-Use a trusted local project. The plugin starts local processes. **Authorizing Codex lets it run commands, read files and modify the project.** Codex applies its own sandbox and approval policy. Claude does not review each external tool call. Read [Permissions and data](#permissions-and-data) before delegating.
+**In 0.11.0, Gemini can run commands and change files in the current project.** Codex and Gemini require separate project consent. Each uses its own official runtime and permission rules. Only delegate in trusted projects that you may share with the selected provider. Read [Permissions and data](#permissions-and-data) and [Provider terms and account risk](#provider-terms-and-account-risk) before use.
 
 You need a local Windows session in Claude Code with [Mods](https://code.claude.com/docs/en/plugins/mods/overview) enabled, Git, and Node.js on the PATH visible to Claude. Tested with Claude Code 2.1.358 and Node.js 24. Set up the providers you want to use.
 
 | Provider | Setup |
 | --- | --- |
-| OpenAI Codex | Install the Windows Codex desktop app, sign in with ChatGPT and finish Windows sandbox setup. Open Codex once to populate the local model catalog. |
-| Google Antigravity | Install the official Windows CLI in its default location and sign in with Google. Check that `agy models` returns your available models. |
+| OpenAI Codex | Install the Windows Codex desktop app. [Sign in with ChatGPT](https://learn.chatgpt.com/docs/auth) in Codex and complete Windows sandbox setup. This plugin starts the bundled Codex executable. A standalone CLI alone is insufficient. |
+| Google Antigravity | Install the [official agy CLI](https://antigravity.google/docs/ide/extensions/acp/) in its default Windows location. Run `agy login` with Google, then check `agy login --status` and `agy models`. The separate Gemini CLI is not used. |
+
+Claude sign-in does not sign you into either provider. Only set up the provider you use. No API key is required. An expired login must be renewed in the official client. A listed model may still be unavailable due to plan, region, permissions or quota. Each service can count its own usage, including Claude for coordination and summaries.
+
+### Prompts, warnings and limits
+
+| What you see | What to do |
+| --- | --- |
+| A project access prompt or an agy tool approval | Check the path, requested action and data scope. Decline anything unexpected. Remembering a project grant does not approve every tool action. |
+| Claude reports “The server-side auto mode classifier … was unavailable” | Claude could not complete its own review of the subagent. External actions may already have run. Inspect changes, run relevant tests and verify the report before relying on it. Do not automatically repeat the task. |
+| Auto-review enabled but no individual review event | The runtime may have allowed the action under its current rules. This is not a per-action approval. |
+| Missing models, authentication or sandbox errors | Check the provider's own login and sandbox setup, then use `/native-extern-subagent refresh`. If agy Auto is unavailable, start a new task and explicitly choose Default. |
+| No prompt appears in a background or mobile session | Confirm project access in the local main chat. Remote Control needs the same running computer. An independent cloud session does not inherit the local CLIs. |
+
+These messages describe runtime or review status. They do not by themselves indicate an account penalty. Read [Claude's permission modes](https://code.claude.com/docs/en/permission-modes) and the account risks below.
 
 ## Install in Claude Code
 
@@ -29,6 +43,19 @@ Run each line separately in a local Claude Code session. Disable any other insta
 ```
 
 The model catalog depends on your account and client versions. The plugin reads the Codex model cache and calls `agy models` for the Google catalog. It groups Google reasoning variants and prefers low effort when available. Use the exact names shown by `/all-agents`.
+
+## Gemini workspace access
+
+Check the project path in Claude Code. On first use, choose a one-task grant or allow Auto for the project in this session. You can also run `/native-extern-subagent authorize gemini` in the main chat to choose a session grant. This is useful when a background task cannot show a permission dialog.
+
+| agy mode | What to expect |
+| --- | --- |
+| Default | Your agy rules apply. Some commands and edits may run without a prompt. |
+| Auto | When offered by agy, its reviewer can allow workspace edits and safe commands. It may still ask you to decide. |
+
+For requests requiring a person, inspect the action and approve once or decline. A missing or dismissed prompt grants nothing. The plugin requests the agy terminal sandbox, passes the current directory to both the CLI and ACP session, and leaves execution to agy. It stops if the requested mode is unavailable. Use a fresh task after changing modes. Google-hosted models outside the Gemini family still start in a separate temporary folder.
+
+**Limits.** Neither a working directory nor a terminal sandbox guarantees complete filesystem isolation. Project instructions, tools or hooks may affect execution. Claude's permission rules do not individually review agy or Codex operations. Plan mode, disabled prompting (`dontAsk`) or an unknown host mode blocks writable project sessions. Do not use an external agent to retry a denied operation. Approval and steering cannot undo changes already made.
 
 ## Try it
 
@@ -44,6 +71,12 @@ Then choose a registered agent and ask for a small independent task. For example
 Ask native-extern-subagent:gpt-luna to compute 19 × 27. No tools, files or further delegation. Return the agent's answer and identify any review warnings.
 ```
 
+For a Gemini workspace check, use a disposable folder with a sample file you created and no confidential data. If Helium is listed, try the following.
+
+```text
+Ask native-extern-subagent:gemini-helium to run Get-Content -LiteralPath ./sample.txt and change only the word DRAFT to READY in that file. Report what changed. No network or other files.
+```
+
 During a task, send a follow-up to the same agent ID. After completion, the plugin keeps the original connection available in the same host session. A new agent gets a separate context. Reloading, closing the host session or releasing idle connections ends that continuity.
 
 | Command | Purpose |
@@ -54,16 +87,28 @@ During a task, send a follow-up to the same agent ID. After completion, the plug
 | `/codex-steer [suffix] message` | Steer a running Codex task. |
 | `/gemini-steer [suffix] message` | Send an update to a running Antigravity task. |
 | `/native-extern-subagent authorize` | Review and confirm Codex project access in the current session. |
-| `/native-extern-subagent forget` | Clear the remembered grant for future work. Stop active tasks separately. |
+| `/native-extern-subagent authorize gemini` | Choose agy Default or Auto for Gemini in this project and session. |
+| `/native-extern-subagent forget gemini` | Clear the Gemini grant only. |
+| `/native-extern-subagent forget` | Clear both grants for future work. Stop active tasks separately. |
 | `/native-extern-subagent release` | Close all idle external sessions. |
 
 ## Permissions and data
 
 - The task, follow-ups and information gathered by the selected runtime may reach its provider. Claude receives the public response. Keep secrets and unrelated data out of delegated tasks.
 - Codex uses the official [App Server](https://learn.chatgpt.com/docs/app-server) over local stdio. The plugin requires the workspace-write sandbox and [Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review). Operations already permitted can run without an individual review. The reviewer can approve additional access, including operations outside the sandbox. Restrict work to projects you trust.
-- Antigravity uses the official [ACP interface](https://antigravity.google/docs/ide/extensions/acp/) and its own tool permissions. It starts in an empty temporary directory. That directory alone provides no OS-level isolation.
+- Gemini uses [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) over local stdio. The plugin hands over a complete task and follow-ups. Antigravity handles reasoning, commands, editing and permissions. Project files and tool results may be sent to Google. The panel shows activity summaries and permission requests, not a full audit log or native file diffs.
 - The plugin stores model catalog data and agent identity markers locally. It does not run a public inference endpoint or manage OAuth tokens. Use your own accounts and follow each provider's terms.
 - The task title identifies the external model. The host's native model field can still show Claude. Check the actual changes before relying on a report, especially if a review was unavailable.
+
+## Provider terms and account risk
+
+**Use at your own risk.** The authors cannot guarantee access, a compliance determination or immunity from account enforcement. To the extent permitted by applicable law, the authors and contributors disclaim responsibility for account flags, verification requests, rate limits, restrictions, suspension, termination, quota use, charges, data loss and related losses. You are responsible for your accounts, authorizations and use of the services. The [MIT license](LICENSE) covers this code. Provider terms apply separately.
+
+**OpenAI.** The [Codex App Server documentation, Auth endpoints](https://learn.chatgpt.com/docs/app-server#auth-endpoints) describes continued use by existing local or open-source integrations and recommends migrating to Sign in with ChatGPT. It explicitly states “App-server authentication has never been permitted for commercial or hosted services.” Use this integration locally with your own signed-in Codex installation. Do not provide a hosted or commercial service with this authentication path. OpenAI's [Terms of Use](https://openai.com/policies/terms-of-use/) prohibit account sharing, automated or programmatic extraction of data or output, and bypassing limits or safeguards. The [Service Terms, section 4](https://openai.com/policies/service-terms/) also address third-party licenses in generated code. These references do not establish approval of this specific plugin.
+
+**Google Gemini via Antigravity.** Section 6 of the [Google Antigravity Terms](https://antigravity.google/terms/) expressly covers “calling it as a tool or subagent from another harness” through supported interfaces. This plugin launches unmodified `agy acp`. It does not repurpose Antigravity as a raw inference proxy, handle Google OAuth tokens directly or pool subscription access. Do not modify it to bypass the runtime, share or resell access. Sections 4–6 address supervision, data use and possible suspension. Check your plan and privacy settings before sharing any code. See also the [Google Privacy Policy](https://policies.google.com/privacy) and [OpenAI Privacy Policy](https://openai.com/policies/privacy-policy/).
+
+Terms and product behavior can change. Check the current rules for your account, region and organization. This independent project has no provider endorsement.
 
 ## Test locally
 

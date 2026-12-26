@@ -10,7 +10,9 @@ export function modelSpec(id){
 const hasOption=(rows,value)=>(rows||[]).some(x=>x.value===value||hasOption(x.options,value))
 function compact(s,n=120){return String(s||'').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,n)}
 export class GeminiSession{
-  constructor({write,emit,cwd,model,servers=[]}){
+  constructor({write,emit,cwd,model,mode='default',servers=[]}){
+    if(!['default','auto'].includes(mode))throw Error('不支援的 agy 審核模式。')
+    this.mode=mode
     this.write=write
     this.emit=emit
     this.cwd=cwd
@@ -34,7 +36,7 @@ export class GeminiSession{
     })
   }
   async open(){
-    const init=await this.call('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'native-extern-subagent-desktop',version:'0.10.1'}})
+    const init=await this.call('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'native-extern-subagent-desktop',version:'0.11.0'}})
     if(init?.protocolVersion!==1)throw Error('此版本的 agy 不支援 ACP v1。')
     const session=await this.call('session/new',{cwd:this.cwd,mcpServers:this.servers})
     if(!session.sessionId)throw Error('無法建立 Antigravity 工作階段。')
@@ -47,10 +49,13 @@ export class GeminiSession{
     }
     await this.set('model',this.selected.base)
     if(this.selected.level!==null)await this.set('thought_level',this.selected.level)
+    if(this.mode==='auto'&&!hasOption(this.config.find(o=>o.id==='mode')?.options,'auto'))
+      throw Error('這個 agy 工作階段不支援 Auto。請確認終端沙箱及帳號，或選擇 Default 重新派工。')
+    await this.set('mode',this.mode)
     this.verifyModel()
   }
   verifyModel(){
-    for(const [key,value] of [['model',this.selected.base],['thought_level',this.selected.level],['mode','default']]){
+    for(const [key,value] of [['model',this.selected.base],['thought_level',this.selected.level],['mode',this.mode]]){
       if(value===null)continue
       if(this.config.find(o=>o.id===key)?.currentValue!==value)throw Error('Antigravity 的型號、思考等級或權限模式不符，未繼續。')
     }
@@ -104,7 +109,9 @@ export class GeminiSession{
         const t={...old,...u}
         this.tools.set(u.toolCallId,t)
         if(!old.toolCallId||old.status!==u.status&&['completed','failed'].includes(u.status)){
-          this.emit({kind:'activity',label:compact(t.title||t.kind||'工具'),status:t.status||'pending'})
+          const label={read:'讀取',edit:'編輯',execute:'命令',search:'搜尋',delete:'刪除',move:'移動',fetch:'擷取'}[t.kind]||'工具'
+          const status={completed:'完成',failed:'失敗',in_progress:'執行中'}[t.status]||'已提出'
+          this.emit({kind:'activity',label,status:t.status||'pending',text:'agy '+label+' · '+status})
         }
         break
       }
@@ -122,7 +129,7 @@ export class GeminiSession{
     const info=JSON.stringify({title:tool.title,kind:tool.kind,locations:tool.locations,input:tool.rawInput,content:tool.content})
     if(!this.running||this.cancelling||!allow||!info||info==='{}'||info.length>6000){
       this.replyPermission(id,null)
-      this.emit({kind:'activity',label:'授權資料不完整、過長或缺少單次選項，已拒絕',status:'failed'})
+      this.emit({kind:'activity',text:'agy 授權資料不完整、過長或缺少單次選項，已拒絕',status:'failed'})
       return
     }
     const ref='p'+(++this.serial)
@@ -176,7 +183,10 @@ export class GeminiSession{
     }else if(id!=null){
       this.write({jsonrpc:'2.0',id,error:{code:-32601,message:'Client capability unavailable'}})
     }else if(method==='session/update'&&this.sessionId&&p.sessionId===this.sessionId){
-      if(p.update?.sessionUpdate==='config_option_update'&&Array.isArray(p.update.configOptions))this.config=p.update.configOptions
+      if(p.update?.sessionUpdate==='config_option_update'&&Array.isArray(p.update.configOptions)){
+        this.config=p.update.configOptions
+        if(this.running)this.verifyModel()
+      }
       this.update(p.update)
     }
   }

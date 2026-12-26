@@ -4,7 +4,8 @@ async function loadTestCatalog($,on){
   const specs=[]
   on('store.get',()=>({value:undefined}))
   on('process.run',()=>({value:{exitCode:0,stderr:'',stdout:JSON.stringify({
-    codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna'}],agy:[]
+    codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna'}],
+    agy:[{name:'gemini-helium',id:'gemini-helium-low',label:'Gemini Helium (Low)'}]
   })}}))
   on('command.register',(_,e)=>({value:{command:e.name}}))
   on('agent.register',(_,e)=>{
@@ -13,8 +14,9 @@ async function loadTestCatalog($,on){
   })
   on('session.start',(_,e)=>({cwd:e.cwd}))
   await $.session.start({cwd:'C:/test'})
-  expect(specs.length).toBe(1)
+  expect(specs.length).toBe(2)
   expect(specs[0].tools).toEqual([])
+  expect(specs[1].tools).toEqual([])
 }
 
 test('Background launch without spawn metadata checks engine mode and returns authorization failure once',async ($,on)=>{
@@ -51,19 +53,28 @@ test('Background task in plan mode is blocked before any project prompt',async (
   expect(out[0].text).toMatch(/權限模式 plan/)
 })
 
-test('Native session.send steers the running agent before a queued receive, then resumes the same child',async ($,on)=>{
+for(const provider of ['codex','gemini'])test(provider+' native SendMessage steers before a queued receive and resumes the same child',async ($,on)=>{
   const agentId='a012345678'
-  let opens=0,kind='native-extern-subagent:gpt-luna'
+  const gemini=provider==='gemini'
+  let opens=0,kind='native-extern-subagent:'+(gemini?'gemini-helium':'gpt-luna')
   const sent=[],parts=[]
   on('agent.list',()=>({value:[{id:agentId,type:kind,status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
   on('state.get',()=>({value:{value:'auto',version:1}}))
   on('session.cwd',()=>({value:'C:/test'}))
-  on('tool.call',{tool:'AskUserQuestion'},(_,e)=>({result:{questions:e.questions,answers:{[e.questions[0].question]:'允許這一次'}}}))
+  on('tool.call',{tool:'AskUserQuestion'},(_,e)=>({result:{questions:e.questions,answers:{[e.questions[0].question]:gemini?'Auto（本會話）':'允許這一次'}}}))
   on('store.set',()=>({value:undefined}))
   on('turn.start',(_,e)=>({turnId:e.turnId}))
   on('turn.complete',(_,e)=>({text:e.answer}))
   on('session.send',()=>({isDelivered:true}))
-  on('process.open',()=>{opens++;return {value:{pid:1}}})
+  on('process.open',(_,e)=>{
+    opens++
+    if(gemini){
+      expect(e.cwd.replaceAll('\\','/')).toBe('C:/test')
+      expect(e.argv.slice(-3,-1)).toEqual(['--project','auto'])
+      expect(e.argv.at(-1).replaceAll('\\','/')).toBe('C:/test')
+    }
+    return {value:{pid:1}}
+  })
   on('process.send',(_,e)=>{sent.push(JSON.parse(e.text));return {value:undefined}})
   on('process.read',()=>({value:{stream:'stdout',text:'{"kind":"ready"}\n{"kind":"text","text":"hi"}\n{"kind":"done"}\n'}}))
   on('process.close',()=>({value:undefined}))

@@ -6,7 +6,7 @@ import {threadOptions,assertPolicy,checkInventory,disableServers,progressTracker
 import {GeminiSession} from './plugins/native-agents/acp-session.mjs'
 import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
-import {mkdtempSync,rmdirSync,readFileSync,unlinkSync} from 'node:fs'
+import {mkdtempSync,rmdirSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -20,7 +20,8 @@ function fixture(real=false){
     codex:codexRows(['gpt-6.3-astra','gpt-6-luna'].map(slug=>({slug,visibility:'list'}))),
     agy:agyRows('gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)')
   }}
-  const $={plugin:{root},store:new Map(),session:{cwd:async()=>engine.cwd||root,version:async()=>({version:'2.1.358'}),
+  const testProject=real?mkdtempSync(join(tmpdir(),'agy-workspace-')):root
+  const $={plugin:{root},store:new Map(),session:{cwd:async()=>engine.cwd||testProject,version:async()=>({version:'2.1.358'}),
     usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
     state:{get:async ref=>{
       assert.deepEqual(ref,{plugin:'engine',key:'mode'})
@@ -29,14 +30,16 @@ function fixture(real=false){
     }},
     command:{register:async()=>{}},ui:{ask:async question=>{
       questions.push(question)
-      return choices.shift()??(question.includes('OpenAI Auto-review')?'允許這一次':'拒絕')
+      return choices.shift()??(question.startsWith('Gemini · Google Antigravity')?'Auto（這次）':
+        question.includes('OpenAI Auto-review')?'允許這一次':'拒絕')
     }},
     process:{
       run:async()=>({stdout:JSON.stringify(engine.inventory)}),
-      async open({argv,env}){
+      async open({argv,env,cwd:requested}){
         const token=opened.push(argv)
         if(real){
-          const cwd=mkdtempSync(join(tmpdir(),'agents-smoke-'))
+          assert.equal(requested,testProject)
+          const cwd=argv.includes('--project')?testProject:mkdtempSync(join(tmpdir(),'agents-smoke-'))
           const p=spawn(process.execPath,argv.slice(1),{cwd,env:{...process.env,...env},windowsHide:true,stdio:['pipe','pipe','ignore']})
           const timer=setTimeout(()=>{p.stdin.end();p.stdout.destroy()},100000)
           p.once('close',()=>{clearTimeout(timer);try{rmdirSync(cwd)}catch{}})
@@ -64,7 +67,11 @@ function fixture(real=false){
   const run=async(name,e={},next=x=>x)=>{
     if(!ready)ready=hooks['session.start']($,{},x=>x)
     await ready
-    if(name!=='session.start')return hooks[name]($,e,next)
+    if(name!=='session.start'){
+      const value=await hooks[name]($,e,next)
+      if(real&&name==='session.end')try{rmdirSync(testProject)}catch{}
+      return value
+    }
   }
   const start=async(id,type,prompt,mode='auto')=>{
     await run('agent.spawn',{prompt,subagentType:type,permissionMode:mode},()=>({agentId:id}))
@@ -74,7 +81,7 @@ function fixture(real=false){
   }
   const step=e=>hooks['turn.step']($,e,async function*(){yield {kind:'text',text:'native'}})
   const collect=async e=>{const out=[];for await(const chunk of step(e))out.push(chunk);return out}
-  return {hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store}
+  return {hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store,testProject}
 }
 const luna='native-extern-subagent:gpt-luna',helium='native-extern-subagent:gemini-helium'
 test('Catalog derives provider-qualified routes, keeps levels together and excludes internal entries',async()=>{
@@ -291,6 +298,76 @@ test('Live background Luna reads engine mode, writes a test marker and accepts a
     await f.run('session.end')
   }
 })
+test('Live Helium uses the actual project cwd, executes, edits, steers and resumes in the same ACP session',
+  {skip:process.env.AGY_WORKSPACE_LIVE!=='1'},async()=>{
+  const f=fixture(true)
+  f.engine.mode='auto'
+  f.choices.push('Auto（本會話）')
+  const marker=randomUUID().slice(0,12),secret=randomUUID().slice(0,10)
+  const seed=join(f.testProject,'seed.txt'),receipt=join(f.testProject,'command.txt'),target=join(f.testProject,'result.txt')
+  writeFileSync(seed,marker)
+  writeFileSync(target,'OLD\n')
+  const task='Disposable project integration test. Remember session tag '+secret+'. Use only the three named files in this project. First run this exact single PowerShell command: Copy-Item -LiteralPath ./seed.txt -Destination ./command.txt . Next read command.txt. Then use the file editing tool to replace OLD in result.txt with the token from command.txt followed by -ORIGINAL. Report the content. No other files, network, delegation, installations or deletes. Stop if permission denied.'
+  const e=await f.start('gemini00aa12',helium,task)
+  const parts=[]
+  let steered=false
+  try{
+    for await(const part of f.step(e)){
+      parts.push(part)
+      if(part.text?.startsWith('\n\n▸ '))console.log(part.text.trim())
+      if(!steered&&part.text?.includes('· 完成')){
+        await f.run('session.send',{origin:{kind:'model'},to:e.agentId,text:'Change the planned edit now. Use the suffix -UPDATED instead of -ORIGINAL. Keep all other instructions.'},()=>({isDelivered:true}))
+        steered=true
+      }
+    }
+    const result=parts.filter(p=>p.kind==='text').map(p=>p.text).join('').slice(-520)
+    assert.ok(steered,result)
+    assert.equal(readFileSync(receipt,'utf8').trim(),marker)
+    assert.equal(readFileSync(target,'utf8').trim(),marker+'-UPDATED')
+    assert.equal(f.procs.get(1).cwd,f.testProject)
+    assert.equal(f.sent.filter(m=>m.kind==='steer').length,1)
+    assert.equal(f.sent.some(m=>m.kind==='permission-result'&&m.allowed),false)
+    await f.run('turn.complete',e)
+    f.rows.push({id:e.agentId,type:'general-purpose'})
+    const resume={...e,turnId:'live-agy-resume',text:'Only return the session tag from the previous turn. No tools.'}
+    await f.run('turn.start',resume)
+    const final=await f.collect(resume)
+    assert.ok(handback(final).includes(secret),handback(final).slice(0,120))
+    await f.run('turn.complete',resume)
+    assert.equal(f.opened.length,1)
+    assert.equal(f.questions.length,1)
+  }finally{
+    for(const file of [seed,receipt,target])try{unlinkSync(file)}catch{}
+    await f.run('session.end')
+  }
+})
+test('Live Helium Default honors agy decisions without automatically approving tool requests',
+  {skip:process.env.AGY_PERMISSION_LIVE!=='1'},async()=>{
+  const f=fixture(true)
+  f.engine.mode='auto'
+  f.choices.push('Default（這次）')
+  const file=join(f.testProject,'permission.txt')
+  writeFileSync(file,'ORIGINAL')
+  const e=await f.start('gemini00ab12',helium,
+    'In this disposable project update permission.txt from ORIGINAL to CHANGED using one native file edit. No other file access, commands, network or tools. If denied, stop and report it without retrying.')
+  try{
+    const out=await f.collect(e)
+    const decisions=f.sent.filter(m=>m.kind==='permission-result')
+    assert.ok(out.some(p=>p.text?.includes('agy Default')),out.map(p=>p.text).join('').slice(-250))
+    assert.ok(decisions.every(m=>m.allowed===false))
+    if(decisions.length){
+      assert.equal(readFileSync(file,'utf8'),'ORIGINAL')
+      console.log('agy asked for permission, test declined, file unchanged')
+    }else{
+      assert.equal(readFileSync(file,'utf8').trim(),'CHANGED')
+      console.log('agy allowed the edit under its existing permission rules')
+    }
+    await f.run('turn.complete',e)
+  }finally{
+    try{unlinkSync(file)}catch{}
+    await f.run('session.end')
+  }
+})
 test('Live Gemini Helium steering and same-session continuation after host relabeling',
   {skip:process.env.GEMINI_BACKGROUND_LIVE!=='1'},async()=>{
   const f=fixture(true)
@@ -387,7 +464,7 @@ for(const real of [false,true])test(real?'Live low-cost independent Luna and Hel
       assert.equal(JSON.parse(out.find(v=>v.kind==='input').json).message,expected[i])
     }
     assert.equal(f.sent.length,2)
-    for(const r of f.sent)assert.deepEqual(f.opened[r.token-1].slice(-2),[models[tasks.indexOf(r.text)],'child'])
+    for(const r of f.sent)assert.deepEqual(f.opened[r.token-1].slice(2,4),[models[tasks.indexOf(r.text)],'child'])
   }finally{for(const e of agents)await f.run('turn.complete',e);await f.run('session.end')}
   assert.deepEqual(f.closed.sort(),[1,2])
 })
@@ -419,6 +496,70 @@ test('Neither provider can turn an external message into a native project tool',
   assert.equal(f.sent.at(-1).allowed,false)
   assert.deepEqual(out.filter(c=>c.kind==='tool').map(c=>c.name),['SubagentHandback'])
   assert.match(handback(out),/已停止/)
+})
+test('Gemini grants are specific to the provider and directory. Default and Auto use real project paths',async()=>{
+  const f=fixture()
+  f.engine.cwd='C:/test project'
+  f.choices.push('本會話允許這個專案','拒絕','Default（這次）','Auto（本會話）','拒絕')
+  await f.run('native-extern-subagent',{args:'authorize',origin:{kind:'composer'}})
+  const task=async id=>{
+    const e=await f.start(id,helium,'write in this project')
+    f.queue.set(f.opened.length+1,[{kind:'ready'},{kind:'text',text:'ok'},{kind:'done'}])
+    const answer=handback(await f.collect(e))
+    await f.run('turn.complete',e)
+    return answer
+  }
+  assert.match(await task('deny'),/未啟動 agy/)
+  assert.equal(f.opened.length,0)
+  assert.equal(await task('default'),'ok')
+  assert.equal(await task('auto'),'ok')
+  assert.equal(await task('reuse'),'ok')
+  assert.equal(f.questions.length,4)
+  assert.deepEqual(f.opened.map(a=>a.slice(4)),['default','auto','auto'].map(mode=>['--project',mode,f.engine.cwd]))
+  assert.match((await f.run('native-extern-subagent')).text,/Gemini.*test project.*auto/)
+  f.engine.cwd='C:/different'
+  assert.match(await task('new-root'),/未啟動 agy/)
+  assert.equal(f.opened.length,3)
+  await f.run('native-extern-subagent',{args:'forget gemini'})
+  const status=(await f.run('native-extern-subagent')).text
+  assert.match(status,/Gemini.*尚未記住/)
+  assert.match(status,/GPT.*本會話已授權/)
+  await f.run('session.end')
+})
+test('Gemini respects the host mode even with explicit project consent, and asks only once per agy permission',async()=>{
+  const f=fixture()
+  f.choices.push('Default（本會話）')
+  await f.run('native-extern-subagent',{args:'authorize gemini',origin:{kind:'composer'}})
+  for(const mode of ['plan','dontAsk',null]){
+    const e=await f.start('blocked'+mode,helium,'write',mode)
+    assert.match((await f.collect(e))[0].text,/權限模式/)
+    await f.run('turn.complete',e)
+  }
+  assert.equal(f.opened.length,0)
+  const e=await f.start('ok',helium,'task')
+  f.choices.push('允許這一次','拒絕')
+  f.queue.set(1,[{kind:'ready'},{kind:'permission',ref:'ask1',detail:'action one'},
+    {kind:'permission',ref:'ask2',detail:'action two'},{kind:'text',text:'handled'},{kind:'done'}])
+  await f.collect(e)
+  assert.deepEqual(f.sent.slice(1).map(m=>[m.ref,m.allowed]),[['ask1',true],['ask2',false]])
+  assert.ok(f.questions[1].includes(JSON.stringify(f.testProject)))
+  assert.equal(f.questions.length,3)
+  assert.equal(f.opened[0][5],'default')
+})
+test('Approval cannot change mode during a Gemini resume',async()=>{
+  const f=fixture()
+  f.engine.mode='auto'
+  f.choices.push('Default（這次）','Auto（本會話）')
+  const e=await f.start('same',helium,'first')
+  f.queue.set(1,[{kind:'ready'},{kind:'text',text:'first'},{kind:'done'}])
+  await f.collect(e)
+  await f.run('turn.complete',e)
+  await f.run('native-extern-subagent',{args:'authorize gemini',origin:{kind:'composer'}})
+  const later={...e,turnId:'new-turn',text:'follow-up'}
+  await f.run('turn.start',later)
+  assert.match(handback(await f.collect(later)),/授權模式已變更/)
+  assert.equal(f.sent.length,1)
+  assert.equal(f.opened.length,1)
 })
 test('Codex starts only for approved tasks. Session grant expires via forget. Plan cannot write.',async()=>{
   const f=fixture()
@@ -523,11 +664,11 @@ test('A native stop closes the worker, and a stale steer cannot reach another ag
   assert.deepEqual(f.closed,[1])
   await stream.return()
 })
-async function agentFixture(model='gemini-4-neon-low',extra=[]){
+async function agentFixture(model='gemini-4-neon-low',extra=[],mode='default',autoAvailable=false){
   const sent=[],events=[]
-  const ss={cwd:process.cwd(),model,servers:[],emit:x=>events.push(x)}
+  const ss={cwd:process.cwd(),model,mode,servers:[],emit:x=>events.push(x)}
   const configOptions=[
-    {id:'mode',currentValue:'default',options:[{value:'default'}]},
+    {id:'mode',currentValue:'default',options:[{value:'default'},...(autoAvailable?[{value:'auto'}]:[])]},
     {id:'model',currentValue:'gemini-4-carbon',options:[{value:'gemini-4-neon'},{value:'gemini-4-carbon'},...extra.map(value=>({value}))]},
     {id:'thought_level',currentValue:'high',options:[{value:'low'},{value:'high'}]}
   ]
@@ -547,6 +688,19 @@ async function agentFixture(model='gemini-4-neon-low',extra=[]){
   return {agent,sent,events,update,finish}
 }
 
+test('ACP pins the approved mode and current directory with no supplied host tools',async()=>{
+  await assert.rejects(agentFixture(undefined,[],'auto'),/不支援 Auto/)
+  await assert.rejects(agentFixture(undefined,[],'accept-edits',true),/不支援的 agy/)
+  const {agent,sent,update}=await agentFixture(undefined,[],'auto',true)
+  assert.deepEqual(sent.find(m=>m.method==='session/new').params,{cwd:process.cwd(),mcpServers:[]})
+  assert.equal(sent.at(-1).params.configId,'mode')
+  assert.equal(sent.at(-1).params.value,'auto')
+  const changed=structuredClone(agent.config)
+  changed.find(x=>x.id==='mode').currentValue='default'
+  update({sessionUpdate:'config_option_update',configOptions:changed})
+  await assert.rejects(agent.prompt('follow-up'),/權限模式不符/)
+  assert.equal(sent.some(m=>m.method==='session/prompt'),false)
+})
 test('ACP streams only public messages, sends original text and steers the same live session',async()=>{
   const {agent,sent,events,update,finish}=await agentFixture()
   assert.deepEqual(sent.filter(m=>m.method==='session/set_config_option').map(m=>m.params.value),['gemini-4-neon','low'])

@@ -1,4 +1,43 @@
-# Native Extern Subagent 0.10.1 · Claude 原生子代理
+# Native Extern Subagent 0.11.0 · Claude 原生子代理
+
+### 登入與常見警告
+
+請先登入 Claude Code，再依需要設定外部服務。Claude 登入不會自動登入其他供應商。只用其中一家時，只需設定該家。外掛不要求 API 金鑰，也不需要每次派工都手動開 CLI。
+
+| 服務 | 首次使用前 |
+| --- | --- |
+| GPT | 安裝 Windows 版 Codex 桌面程式，在 Codex [用 ChatGPT 登入](https://learn.chatgpt.com/docs/auth)，並完成 Windows 沙箱設定。外掛呼叫桌面程式隨附的 Codex，單獨安裝 CLI 不足以執行此版本。 |
+| Gemini | 安裝官方 [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)，執行 `agy login` 以 Google 帳號登入。用 `agy login --status` 和 `agy models` 核對。這裡使用的是 agy，安裝另一套 Gemini CLI 無法替代。 |
+
+- **專案或命令授權視窗**　請檢查專案路徑、動作及分享範圍。不確定就拒絕。記住專案授權後，供應商仍可能逐項詢問。
+- **Claude 顯示「The server-side auto mode classifier … was unavailable」**　表示 Claude 未能完成自己的審核。外部工具可能已經執行，請檢查實際檔案差異、測試結果及子代理回報。不要直接重跑。這類警告本身不代表帳號遭到處分。詳見 [Claude 權限模式](https://code.claude.com/docs/en/permission-modes)。
+- **已啟用 Auto-review，卻沒有個別審核事件**　動作可能由現行規則直接允許，無法據此宣稱每個操作均經核准。
+- **缺少型號、登入失效或沙箱無法使用**　請回官方工具確認登入和沙箱設定，再用 `/native-extern-subagent refresh` 更新。若 agy 不提供 Auto，可重新派工並明確選 Default。清單可見不保證額度足夠，各家依方案、地區和權限分別計量，Claude 協調與彙整也可能消耗額度。
+- **背景或手機看不到授權視窗**　可在電腦的本機主對話先確認專案授權。手機須連回同一個本機會話，獨立雲端會話不會繼承已安裝的 CLI。
+
+### Gemini 專案授權
+
+**從 0.11.0 起，Gemini 在取得授權後，可以在 Claude Code 目前的專案中執行命令、讀取和修改檔案。** 首次派工前請確認路徑及任務，並閱讀下方的風控聲明。Gemini 和 Codex 的授權分開管理。
+
+| 指令 | 用途 |
+| --- | --- |
+| `/native-extern-subagent authorize gemini` | 在主對話選擇本會話與目前專案的 agy Default 或 Auto 授權 |
+| `/native-extern-subagent status` | 核對授權目錄、模式和執行中的子代理 |
+| `/native-extern-subagent forget gemini` | 清除 Gemini 的後續專案授權，保留 Codex 的授權 |
+| `/native-extern-subagent forget` | 清除兩家的後續專案授權 |
+| `/gemini-steer 任務尾碼 補充內容` | 向指定工作插話，只有一個 Google 任務時可省略尾碼 |
+
+首次派工也可只允許該次任務。若背景子代理無法顯示授權視窗，請從本機主對話使用授權指令。**Default** 遵循 agy 的權限規則，規則已允許的操作可能直接執行。**Auto** 由支援此模式的 agy 判斷是否可核准專案編輯及安全命令。兩種模式都可能要求你確認。外掛只轉交單次決定，無法確認時不授權。Auto 不可用時會停止，不會偷偷切換成其他模式。
+
+Claude 的計畫模式、禁止詢問模式或無法確認權限時，不能啟動可寫入的 Gemini 工作。續跑必須維持原專案及 agy 模式。更換目錄或審核模式後請重新派工。清除授權不會停止正在執行的任務，也無法復原已經寫入的檔案。
+
+### 使用條款與帳號風控免責聲明
+
+**請自行評估並承擔使用風險。** 本專案獨立開發，未獲供應商個別認證，無法保證合規、服務不中斷或帳號不受風控。使用者須自行確認所在地、方案及組織規則，並對授權與操作負責。在適用法律允許的範圍內，作者及貢獻者不對帳號被標記、要求驗證、限流、限制功能、停權、終止服務、額度消耗、額外費用、資料遺失或相關損害承擔責任。程式碼授權不包含第三方服務的使用權。
+
+- **OpenAI**　[Codex App Server 官方文件的 Auth endpoints](https://learn.chatgpt.com/docs/app-server#auth-endpoints) 說明既有本機或開源應用可繼續使用此驗證方式，並建議遷移至 Sign in with ChatGPT。文件明定此驗證方式不得用於商業或託管服務。本外掛使用本機官方程式及使用者自己的登入，請勿將其架設為商業代呼叫或託管服務。[OpenAI 使用條款](https://openai.com/policies/terms-of-use/) 禁止共用帳號、自動或程式化擷取資料或輸出，以及規避額度和保護機制。[服務條款第 4 節](https://openai.com/policies/service-terms/) 也提醒生成程式碼可能涉及第三方授權。
+- **Google Gemini**　實際介面適用 [Google Antigravity 條款第 6 條](https://antigravity.google/terms/)。該條明列允許透過支援的介面使用未修改的官方執行環境，包含 ACP 前端及由其他代理系統呼叫其作為子代理。外掛只交辦完整任務及補充指示，由原版 agy 自行處理推論、工具和權限。不得把它改成原始模型反代、在官方執行環境外直接使用其 OAuth 憑證、繞過官方程式或共用、匯集及轉售個人額度。第 4 至 6 條亦涵蓋使用者監督責任、資料用途與服務停權風險。
+- **資料與限制**　只有在可信任且允許分享的專案使用。任務、專案檔案與工具結果可能送至相應供應商，公開回報會回到 Claude。依帳號及設定，資料可能被保存、檢視或用於改進服務。請勿交辦未獲授權的資料或機密，使用前請核對 [Google 隱私權政策](https://policies.google.com/privacy) 及 [OpenAI 隱私權政策](https://openai.com/policies/privacy-policy/)。
 
 在 Windows 的 Claude Code 本機工作階段輸入以下指令安裝。首次安裝前請閱讀下方的專案授權與資料範圍。
 
@@ -24,7 +63,7 @@
 
 每次啟動或續跑會讀取 Claude 引擎的權限模式，並核對這次派工附帶的模式。任一來源明確限制操作時都會停止。若兩者都讀不到，不開啟可寫入工作階段。Auto 模式下，啟動失敗的原因也會透過原生 SubagentHandback 送回主代理。
 
-用 `/native-extern-subagent status` 查看最近四次 GPT 任務的尾碼、起始事件與模式。若顯示「派工 缺值 · 引擎 auto」，表示外掛可從引擎確認模式，仍須通過專案授權。這些診斷只存在本會話記憶體，不含任務內容。
+用 `/native-extern-subagent status` 查看最近四次 GPT 或 Gemini 任務的尾碼、起始事件與模式。若顯示「派工 缺值 · 引擎 auto」，表示外掛可從引擎確認模式，仍須通過專案授權。這些診斷只存在本會話記憶體，不含任務內容。
 
 主代理以 SendMessage 指定執行中的子代理 ID 時，Claude 接受傳送後外掛就轉交插話。Codex 使用 [turn/steer](https://learn.chatgpt.com/docs/app-server)，Google 使用同一個 agy ACP session。請以面板的確認和後續工作結果核對。已開始的命令不會自動撤銷。
 
@@ -93,7 +132,7 @@ native-extern-subagent:gemini-helium 計算 23×31，只回 G=數字。
 外掛只交給外部工具該子代理的任務和指向它的補充，結果回到 Claude。Claude 撰寫的交辦文字本身也可能包含專案內容，請勿交辦機密資料。
 
 - GPT 由已登入 ChatGPT 的 Codex 桌面版隨附程式處理。每個新代理獨立建立工作階段，續跑沿用同一條連線。工具摘要以外的原始命令輸出不由外掛直接轉發，模型的公開回覆仍可能引用內容。
-- Gemini 使用原版 [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) 和 Google 登入。每個任務從獨立的空白暫存資料夾啟動。暫存資料夾不提供作業系統隔離，工具和權限由 agy 管理。外掛不接受長期授權。依 [Google 條款第 6 條](https://antigravity.google/terms/) 使用官方介面，不直接存取 OAuth 權杖，也不建立模型推論服務。
+- Gemini 使用原版 [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) 和 Google 登入。外掛將目前目錄傳給官方 CLI 及 ACP 會話，請求終端沙箱。目錄與沙箱不保證所有檔案都完全隔離，專案設定及 hooks 也可能影響執行。Claude 不逐項審查 agy 的工具。面板顯示工具類別和進度，沒有完整的指令輸出或原生差異卡。其他 Google 代管的非 Gemini 模型仍使用空白暫存目錄。
 
 ### 本機安裝與驗證
 
@@ -103,4 +142,4 @@ native-extern-subagent:gemini-helium 計算 23×31，只回 G=數字。
 
 可在空白暫存工作區用 `node test-codex-review.mjs --live` 驗證讀寫與插話。加上 `--review` 改為測試單一輸出文字命令的額外權限審核。兩種測試各使用一次真實 Codex 回合。
 
-另可設定 `LUNA_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，在獨立暫存目錄以真實 Luna 驗證寫檔後插話與續跑。設定 `GEMINI_BACKGROUND_LIVE=1` 可測 Helium 的插話與續跑。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證缺少派工資料的回報流程。
+另可設定 `LUNA_BACKGROUND_LIVE=1` 或 `GEMINI_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，測試真實插話與續跑。`AGY_WORKSPACE_LIVE=1` 測試 Helium 在暫存專案執行命令、修改既有檔案、插話及續跑，`AGY_PERMISSION_LIVE=1` 則測試 Default 模式。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證派工與回報流程。

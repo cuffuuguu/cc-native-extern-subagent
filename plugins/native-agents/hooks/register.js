@@ -1,4 +1,5 @@
 const google=id=>id?.startsWith('agy:')
+const gemini=id=>id?.startsWith('agy:gemini-')
 const modelId=id=>google(id)?id.slice(4):id
 const modes=['default','acceptEdits','auto','plan','dontAsk','bypassPermissions']
 function restricted(mode){return mode==='plan'||mode==='dontAsk'}
@@ -101,10 +102,12 @@ async function loadAgents($,registered,notes,refresh){
       seen.add(name)
       if(old?.route===route&&old.label===label)continue
       const provider=agy?'Google Antigravity ACP':'OpenAI Codex'
-      const description=agentDescription(name,label,provider)+(agy?' Starts in an empty directory, via Google subscription only.':' Codex runs project tools with Auto-review. Never retry an action blocked by Claude.')
+      const description=agentDescription(name,label,provider)+(gemini(route)?
+        ' With project consent, agy runs commands and edits files in this workspace using its own permissions. Never retry actions blocked by Claude.':
+        agy?' Starts in an empty directory, via Google subscription only.':' Codex runs project tools with Auto-review. Never retry an action blocked by Claude.')
       try{
         // SubagentHandback is injected at runtime, never in the declared allow-list.
-        const reg=await $.agent.register({name,description,tools:agy?['Read']:[],omitClaudeMd:true,
+        const reg=await $.agent.register({name,description,tools:agy&&!gemini(route)?['Read']:[],omitClaudeMd:true,
           prompt:'This is an external subagent via '+provider+'. If the integration is unavailable, report the failure. Do not impersonate another model.'})
         registered.set(name,{route,label,dispose:reg?.dispose})
       }catch{notes.push('註冊失敗 · '+name)}
@@ -153,21 +156,48 @@ async function authorizeProject($,grant,cwd,state){
   if(cwd!==await $.session.cwd()||state?.closed)throw Error('工作目錄或任務已變更。')
   if(answer===session)grant.cwd=cwd
 }
+async function authorizeGemini($,grant,cwd,state){
+  const once='Default（這次）',auto='Auto（這次）',keep='Auto（本會話）',standard='Default（本會話）'
+  const selected=state?.workspaceMode
+  const options=!state?['拒絕',standard,keep]:selected==='default'?['拒絕',once,standard]:
+    selected==='auto'?['拒絕',auto,keep]:['拒絕',once,auto,keep]
+  const task=state?'\n任務：'+JSON.stringify(state.prompt.slice(0,1000))+(state.prompt.length>1000?'（已截短）':''):''
+  const question='Gemini · Google Antigravity\n專案：'+JSON.stringify(cwd)+
+    '\nagy 可讀寫專案、執行命令及載入專案設定，內容可能送往 Google。只在可信任的專案使用。'+
+    '\nDefault 遵循 agy 權限規則。Auto 可核准編輯及安全命令。兩者都可能要求單次確認。'+task+
+    '\n要允許 Gemini 使用此專案嗎？'
+  let answer
+  try{answer=await $.ui.ask(question,options)}
+  catch{throw Error('無法顯示 Gemini 授權視窗。請在本機主對話使用 /native-extern-subagent authorize gemini。')}
+  if(!options.includes(answer)||answer==='拒絕')throw Error('沒有取得 Gemini 專案授權，未啟動 agy。')
+  if(cwd!==await $.session.cwd()||state?.closed)throw Error('工作目錄或任務已變更。')
+  const mode=answer===auto||answer===keep?'auto':'default'
+  if(answer===keep||answer===standard)grant.gemini={cwd,mode}
+  return mode
+}
 async function startChild($,state,grant){
   if(state.lost)throw Error('原外部工作階段已中斷，無法續跑。請重新派工。')
   if(!state.prompt?.trim()||state.prompt.length>120000)throw Error('請交辦一個獨立、簡短的文字任務。')
   const agy=google(state.model)
   const cwd=await $.session.cwd()
   if(state.resuming&&(!state.token||state.cwd!==cwd))throw Error('原工作階段或目錄不符，無法續跑。')
-  if(!agy){
-    if(!state.mode)throw Error('無法確認 Claude 權限模式，未啟動 Codex。'+state.diagnostic+'。')
-    if(restricted(state.mode))throw Error('Claude 權限模式 '+state.mode+' 不允許啟動可寫入的 Codex 工作階段。')
-    if(grant.cwd!==cwd)await authorizeProject($,grant,cwd,state)
+  const project=gemini(state.model)
+  if(!agy||project){
+    const service=project?'Gemini':'Codex'
+    if(!state.mode)throw Error('無法確認 Claude 權限模式，未啟動 '+service+'。'+state.diagnostic+'。')
+    if(restricted(state.mode))throw Error('Claude 權限模式 '+state.mode+' 不允許啟動可寫入的 '+service+' 工作階段。')
+    if(project){
+      if(!cwd?.trim())throw Error('找不到目前的 Claude 工作目錄。')
+      const mode=grant.gemini?.cwd===cwd?grant.gemini.mode:await authorizeGemini($,grant,cwd,state)
+      if(state.resuming&&mode!==state.workspaceMode)throw Error('agy 授權模式已變更，請重新派工。')
+      state.workspaceMode=mode
+    }else if(grant.cwd!==cwd)await authorizeProject($,grant,cwd,state)
   }
   if(state.closed)throw Error('任務已結束。')
   if(!state.resuming){
     state.cwd=cwd
-    const child=await $.process.open({argv:['node.exe',$.plugin.root+(agy?'/antigravity.mjs':'/bridge.mjs'),modelId(state.model),'child'],
+    const child=await $.process.open({argv:['node.exe',$.plugin.root+(agy?'/antigravity.mjs':'/bridge.mjs'),modelId(state.model),'child',
+      ...(project?['--project',state.workspaceMode,cwd]:[])],
       cwd,env:{NODE_OPTIONS:'',NODE_PATH:'',OPENAI_API_KEY:'',CODEX_API_KEY:'',ANTHROPIC_API_KEY:'',ANTHROPIC_AUTH_TOKEN:'',GEMINI_API_KEY:'',GOOGLE_API_KEY:''}})
     state.token=child.token
   }
@@ -227,7 +257,7 @@ export function register(on){
   const spawns=new Map(),children=new Map()
   const bindings=new Map(),parked=new Map()
   const started=new Map(),diagnostics=[]
-  const grant={cwd:null}
+  const grant={cwd:null,gemini:null}
   const registered=new Map(),offers=new Map(),notes=[]
   const childModel=type=>type?.startsWith(namespace)?registered.get(type.slice(namespace.length))?.route:null
   on('agent.offer',async ($,e,next)=>{
@@ -239,7 +269,8 @@ export function register(on){
     registered.clear()
     offers.clear()
     grant.cwd=null
-    await $.command.register({name:'native-extern-subagent',description:'子代理清單、狀態與本會話的 Codex 專案授權',argumentHint:'agents | refresh | status | authorize | forget | release'})
+    grant.gemini=null
+    await $.command.register({name:'native-extern-subagent',description:'子代理清單、狀態與 Codex、Gemini 的獨立專案授權',argumentHint:'agents | refresh | status | authorize [gemini] | forget [gemini] | release'})
     await $.command.register({name:'all-agents',description:'列出本會話的子代理類型、外部模型與簡稱'})
     await $.command.register({name:'codex-steer',immediate:true,description:'向執行中的 GPT 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
     await $.command.register({name:'gemini-steer',immediate:true,description:'向執行中的 Gemini 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
@@ -266,23 +297,30 @@ export function register(on){
       return catalog($,registered,offers,notes)
     }
     if(e.args?.trim()==='agents')return catalog($,registered,offers,notes)
-    if(e.args?.trim()==='authorize'){
+    if(['authorize','authorize gemini'].includes(e.args?.trim())){
       if(!['composer','sdk'].includes(e.origin?.kind))return {text:'請在本機對話手動確認。',isTextDisplayOnly:true}
       try{
         const cwd=await $.session.cwd()
+        if(e.args.trim()==='authorize gemini'){
+          const mode=await authorizeGemini($,grant,cwd,null)
+          return {text:'本會話已授權 Gemini 使用 '+cwd+' · agy '+mode+'。可用 /native-extern-subagent forget gemini 清除。',isTextDisplayOnly:true}
+        }
         await authorizeProject($,grant,cwd,null)
         return {text:'本會話已授權 Codex 使用專案 '+cwd+'。可用 /native-extern-subagent forget 清除。',isTextDisplayOnly:true}
       }catch(err){return {text:err.message,isTextDisplayOnly:true}}
     }
-    if(e.args?.trim()==='forget'){
-      grant.cwd=null
-      return {text:'已清除會話授權。執行中的子代理請在原生面板停止。',isTextDisplayOnly:true}
+    if(['forget','forget gemini'].includes(e.args?.trim())){
+      const onlyGemini=e.args.trim()==='forget gemini'
+      if(!onlyGemini)grant.cwd=null
+      grant.gemini=null
+      return {text:'已清除'+(onlyGemini?' Gemini ':'')+'會話授權。執行中的子代理請在原生面板停止。',isTextDisplayOnly:true}
     }
     const names=Array.from(children.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+item.label+(aliases[name]?'（'+aliases[name]+'）':''))
-    return {text:['0.10.1 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    return {text:['0.11.0 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
+      'Gemini 使用 agy 原生權限。'+(grant.gemini?'本會話已授權 '+grant.gemini.cwd+' · '+grant.gemini.mode:'尚未記住專案授權。'),
       names.length?'執行中：'+names.join('、'):'目前沒有執行中的外部子代理。',
       ...(idle.length?['可續跑：'+idle.join('、')]:[]),
       ...diagnostics].join('\n'),isTextDisplayOnly:true}
@@ -370,10 +408,10 @@ export function register(on){
     const state={agentId:id,turnId:e.turnId,model:route.model,title:route.title,route,
       prompt,source:spec?.source||(known?'續跑':'agent.list'),spawnMode:spec?.spawnMode,
       resuming:known,lost:route.lost||(known&&!idle?.token),
-      token:idle?.token||null,cwd:idle?.cwd,live:false,buffer:idle?.buffer||'',queued:[]}
+      token:idle?.token||null,cwd:idle?.cwd,workspaceMode:idle?.workspaceMode,live:false,buffer:idle?.buffer||'',queued:[]}
     children.set(id,state)
     await resolveMode($,state)
-    if(!google(state.model)){
+    if(!google(state.model)||gemini(state.model)){
       diagnostics.push(state.diagnostic)
       if(diagnostics.length>4)diagnostics.shift()
     }
@@ -458,7 +496,8 @@ export function register(on){
         }
         if(agy&&m.kind==='activity')continue
         if(agy&&m.kind==='permission'){
-          const ok=await askOnce($,'Google Antigravity 子代理請求執行以下操作。請核對內容。\n'+m.detail)
+          const folder=gemini(state.model)?JSON.stringify(state.cwd):'獨立暫存目錄'
+          const ok=await askOnce($,state.title+' · '+folder+'\n以下是 agy 提供的操作資料：\n'+m.detail+'\n只允許這一次嗎？')
           await writeLine($,state,{kind:'permission-result',ref:m.ref,allowed:ok&&state.live})
           continue
         }
@@ -511,6 +550,7 @@ export function register(on){
   })
   on('session.end',async ($,e,next)=>{
     grant.cwd=null
+    grant.gemini=null
     for(const state of children.values())await closeChannel($,state)
     for(const state of parked.values())await closeChannel($,state)
     parked.clear()
