@@ -36,6 +36,50 @@ async function resolveMode($,state){
 }
 const aliases={'gpt-luna':'luna6 / Luna 6 / Luna / GPT Luna','gemini-helium':'helium / Gemini Helium'}
 const namespace='native-extern-subagent:'
+const shortText=(value,limit)=>String(value||'').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(-limit)
+function redraw($){
+  try{$.ui.invalidate('ui.render')}catch{}
+}
+function showProgress($,state,stage,delta){
+  const now=Date.now()
+  if(delta){
+    // Only public agent message deltas. Never render private reasoning,
+    // command arguments, permission payloads or raw command output.
+    state.preview=(state.preview+delta).slice(-1200)
+    state.stage='正在回覆'
+    if(state.lastDraw&&now-state.lastDraw<250&&!state.firstDelta)return
+    state.firstDelta=false
+  }else{
+    state.stage=shortText(stage,150)
+    if(state.recent.at(-1)!==state.stage)state.recent.push(state.stage)
+    if(state.recent.length>6)state.recent.shift()
+  }
+  state.lastDraw=now
+  redraw($)
+}
+async function progressNotice($,state,detail,force=false){
+  const now=Date.now()
+  if(!force&&(state.notices>=24||now-state.lastNotice<3000))return
+  state.lastNotice=now
+  state.notices++
+  try{
+    await $.session.append({agentId:state.agentId,message:{type:'system',content:[
+      {type:'text',text:'外部執行 · '+state.title+' ｜ '+shortText(detail,140)}
+    ]}})
+  }catch{} // Some surfaces cannot append to a background transcript.
+}
+const levels=['low','medium','high','xhigh','max']
+const agyBase=id=>id.replace(/-(none|low|medium|high|xhigh|max)$/,'')
+const cleanLabel=label=>label.replace(/\s*\((none|low|medium|high|xhigh|max)\)$/i,'')
+const catalogLabel=entry=>google(entry.route)&&entry.efforts.length?cleanLabel(entry.label):entry.label
+const effortList=entry=>entry.efforts.length?entry.efforts.join(' / '):'僅預設'
+function pinEffort(route,value){
+  if(value==null)return
+  if(!route.entry.efforts.includes(value))return route.title+' 不支援指定的推理強度。可選：'+effortList(route.entry)+'。'
+  route.effort=value
+  route.target=google(route.model)?'agy:'+route.entry.variants[value]:route.model
+  route.title=cleanLabel(route.entry.label)+' · '+(google(route.model)?'agy':'Codex')+' · '+value
+}
 // Before the first model turn, agent.offer may not have run. These are
 // reference names from this build's local SDK initialize, not user agents.
 const builtinsByVersion={'2.1.358':['claude','Explore','general-purpose','Plan','statusline-setup','web-fetch']}
@@ -67,11 +111,11 @@ async function catalog($,registered,offers,notes){
     if(!type)continue
     const name=type.startsWith(namespace)?type.slice(namespace.length):''
     const entry=registered.get(name)
-    const model=entry?.label
+    const model=entry&&catalogLabel(entry)
     const group=model?(google(entry.route)?'Google · agy':'OpenAI · Codex'):source==='built-in'?'Claude 內建':source==='reference'?'本機引擎內建參考（本會話尚未確認）':
       source==='plugin'?'其他外掛':'專案與個人設定'
     if(!groups.has(group))groups.set(group,[])
-    groups.get(group).push(model?type+' · '+model+(aliases[name]?'（'+aliases[name]+'）':''):type)
+    groups.get(group).push(model?type+' · '+model+(aliases[name]?'（'+aliases[name]+'）':'')+' · 推理 '+effortList(entry):type)
   }
   const rows=['子代理類型 · 不啟動任務或查詢訂閱額度',...notes]
   for(const [title,values] of groups)rows.push(title+'（'+values.length+'）\n'+values.sort().map(v=>'• '+v).join('\n'))
@@ -86,7 +130,7 @@ function agentDescription(name,model,provider){
 async function loadAgents($,registered,notes,refresh){
   let cache,inventory={}
   notes.length=0
-  try{cache=await $.store.get('agy-catalog-v1')}catch{}
+  try{cache=await $.store.get('agy-catalog-v2')}catch{}
   const cached=!refresh&&Array.isArray(cache?.rows)&&cache.rows.length&&Date.now()-cache.time<3600000
   try{
     const result=await $.process.run([nodeFor($.plugin.root),$.plugin.root+'/inventory.mjs',cached?'--local':'--agy'],
@@ -95,7 +139,7 @@ async function loadAgents($,registered,notes,refresh){
   }catch{}
   if(cached)inventory.agy=cache.rows
   else if(inventory.agy?.length){
-    try{await $.store.set('agy-catalog-v1',{time:Date.now(),rows:inventory.agy})}catch{}
+    try{await $.store.set('agy-catalog-v2',{time:Date.now(),rows:inventory.agy})}catch{}
   }
   for(const source of ['codex','agy']){
     const agy=source==='agy',rows=inventory[source]
@@ -110,21 +154,25 @@ async function loadAgents($,registered,notes,refresh){
           !/^[a-zA-Z0-9. ()_-]{1,80}$/.test(label)||seen.has(name))continue
       if(agy&&(!/^(gemini|claude|gpt)-/.test(id)||/orchestrator/.test(id)))continue
       const route=agy?'agy:'+id:id
+      // Never derive a different model by simply attaching a requested suffix.
+      const efforts=levels.filter(level=>Array.isArray(item.efforts)&&item.efforts.includes(level)&&
+        (!agy||item.variants?.[level]===agyBase(id)+'-'+level))
       const speeds=agy||!Array.isArray(item.speeds)?[]:
         item.speeds.map(v=>v==='priority'?'fast':v).filter(v=>v==='fast'||v==='ultrafast')
       const old=registered.get(name)
       if(old&&google(old.route)!==agy)continue
       seen.add(name)
-      if(old?.route===route&&old.label===label){old.speeds=speeds;continue}
+      if(old?.route===route&&old.label===label&&old.efforts.join()===efforts.join()){old.speeds=speeds;continue}
       const provider=agy?'Google Antigravity ACP':'OpenAI Codex'
-      const description=agentDescription(name,label,provider)+(gemini(route)?
+      const options=efforts.length?' If requested, set Agent effort to one of: '+efforts.join(', ')+'. Otherwise omit effort.':' Omit effort.'
+      const description=agentDescription(name,agy&&efforts.length?cleanLabel(label):label,provider)+options+(gemini(route)?
         ' With project consent, agy runs commands and edits files in this workspace using its own permissions. Never retry actions blocked by Claude.':
         agy?' Starts in an empty directory, via Google subscription only.':' Codex runs project tools with Auto-review. Never retry an action blocked by Claude.')
       try{
         // SubagentHandback is injected at runtime, never in the declared allow-list.
         const reg=await $.agent.register({name,description,tools:agy&&!gemini(route)?['Read']:[],omitClaudeMd:true,
           prompt:'This is an external subagent via '+provider+'. If the integration is unavailable, report the failure. Do not impersonate another model.'})
-        registered.set(name,{route,label,speeds,dispose:reg?.dispose})
+        registered.set(name,{route,label,speeds,efforts,variants:item.variants,dispose:reg?.dispose})
       }catch{notes.push('註冊失敗 · '+name)}
     }
     for(const [name,item] of registered){
@@ -192,6 +240,7 @@ async function authorizeGemini($,grant,cwd,state){
 }
 async function startChild($,state,grant){
   if(state.lost)throw Error('原外部工作階段已中斷，無法續跑。請重新派工。')
+  if(state.route.effortError)throw Error(state.route.effortError)
   if(!state.prompt?.trim()||state.prompt.length>120000)throw Error('請交辦一個獨立、簡短的文字任務。')
   const agy=google(state.model)
   const cwd=await $.session.cwd()
@@ -218,6 +267,7 @@ async function startChild($,state,grant){
   }
   if(state.closed){await closeChannel($,state);throw Error('任務已結束。')}
   const override=!agy&&state.speed!=='inherit'?{speed:state.speed}:{}
+  if(!agy&&state.route.effort)override.effort=state.route.effort
   await writeLine($,state,{kind:state.resuming?'resume':'prompt',text:state.prompt,...override})
   state.prompt=null
 }
@@ -271,11 +321,44 @@ async function askOnce($,question){
 
 export function register(on){
   let speed='inherit'
+  const calls=new Map()
   const spawns=new Map(),children=new Map()
   const bindings=new Map(),parked=new Map()
   const started=new Map(),diagnostics=[]
   const grant={cwd:null,gemini:null}
   const registered=new Map(),offers=new Map(),notes=[]
+  let expanded=null
+  on('ui.render',{component:'AgentRow'},($,e,next)=>{
+    const p=e.props
+    const state=children.get(p.id)
+    if(!state||p.isHidden)return next(e)
+    const task=String(p.description||'').split(' ｜ ').at(-1)
+    const label=state.title+' · '+p.id.slice(-6)+' ｜ '+state.stage+(task?' · '+shortText(task,70):'')
+    return next({...e,props:{...p,label,body:label}})
+  })
+  on('ui.render',{component:'AbovePrompt'},($,e,next)=>{
+    const active=Array.from(children.values()).filter(s=>!s.closed&&!s.finished)
+    if(!active.length||e.props?.hasSurvey)return next(e)
+    const {Box,Text,Button}=$.ui.resolve(e)
+    const lines=[]
+    for(const s of active){
+      const id=s.agentId,open=expanded===id
+      const label=s.title+' · '+id.slice(-6)
+      lines.push(Box({flexDirection:'row',alignItems:'center',flexWrap:'wrap',columnGap:1,children:[
+        Button({key:'progress-'+id,plain:true,label:(open?'▾ ':'▸ ')+label,onPress:async()=>{
+          if(children.get(id)!==s)return
+          expanded=expanded===id?null:id
+          redraw($)
+        }}),
+        Text({dimColor:true,children:[s.stage]})
+      ]}))
+      if(open){
+        if(s.recent.length)lines.push(Text({dimColor:true,children:[s.recent.slice(-3).join('  ›  ')]}))
+        lines.push(Text({children:[shortText(s.preview,420)||'等待外部代理的公開文字回覆…']}))
+      }
+    }
+    return Box({flexDirection:'column',width:'100%',children:lines})
+  })
   const childModel=type=>type?.startsWith(namespace)?registered.get(type.slice(namespace.length))?.route:null
   on('agent.offer',async ($,e,next)=>{
     const answer=await next(e)
@@ -345,10 +428,10 @@ export function register(on){
       grant.gemini=null
       return {text:'已清除'+(onlyGemini?' Gemini ':'')+'會話授權。執行中的子代理請在原生面板停止。',isTextDisplayOnly:true}
     }
-    const names=Array.from(children.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
+    const names=Array.from(children.values()).map(s=>s.title+' · '+s.agentId.slice(-6)+' · '+s.stage)
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
-    const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+item.label+(aliases[name]?'（'+aliases[name]+'）':''))
-    return {text:['0.12.0 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+catalogLabel(item)+(aliases[name]?'（'+aliases[name]+'）':'')+' · 推理 '+effortList(item))
+    return {text:['0.13.0 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
       'Codex 速度 · '+speedLabels[speed],
       'Gemini 使用 agy 原生權限。'+(grant.gemini?'本會話已授權 '+grant.gemini.cwd+' · '+grant.gemini.mode:'尚未記住專案授權。'),
@@ -378,8 +461,15 @@ export function register(on){
     const model=childModel(type)
     if(!model)return
     const entry=registered.get(type.slice(namespace.length))
-    return {model,title:entry.label+' · '+(google(model)?'agy':'Codex'),echoes:[]}
+    return {model,entry,title:entry.label+' · '+(google(model)?'agy':'Codex'),echoes:[]}
   }
+  // Agent carries effort, but some builds omit it from agent.spawn. Observe
+  // the explicit argument only. Keep native policy checks and inputs intact.
+  on('tool.call',{tool:'Agent'},async ($,e,next)=>{
+    if(!e.tool_use_id||e.effort==null||!childModel(e.subagent_type))return next(e)
+    calls.set(e.tool_use_id,{type:e.subagent_type,effort:e.effort})
+    try{return await next(e)}finally{calls.delete(e.tool_use_id)}
+  })
   on('agent.spawn',async ($,e,next)=>{
     const id=e.resume?.agentId
     const bound=id&&(bindings.get(id)||await lostBinding($,id))
@@ -394,6 +484,13 @@ export function register(on){
     if(bound&&selected&&bound.model!==selected.model)return {deny:'續跑的模型與原代理不符。'}
     if(!route&&e.subagentType?.startsWith(namespace))return {deny:'外部型號已不可用，未改用 Claude。'}
     if(id&&!bound&&selected)return {deny:'找不到原外部工作階段，請重新派工。'}
+    const call=calls.get(e.tool_use_id)
+    const requested=e.effort??(call&&call.type===e.subagentType?call.effort:undefined)
+    if(bound&&requested!=null&&requested!==bound.effort)return {deny:'續跑會保留原推理強度。如需不同強度，請另派新任務。'}
+    if(selected&&!bound){
+      const reason=pinEffort(selected,requested)
+      if(reason)return {deny:reason}
+    }
     const prior=id?started.get(id):undefined
     const description=route&&!id&&!e.workflow?(route.title+' ｜ '+String(e.description||'子代理任務')).slice(0,150):null
     const result=await next(description?{...e,description}:e)
@@ -405,9 +502,11 @@ export function register(on){
   on('turn.start',async ($,e,next)=>{
     const id=e.agentId
     if(!id)return next(e)
-    let spec=spawns.get(id),route=bindings.get(id)
+    let spec=spawns.get(id),route=bindings.get(id),row
+    if(!route&&(!spec||spec.route.effort==null)){
+      try{row=(await $.agent.list()).find(a=>a.id===id)}catch{}
+    }
     if(!route&&!spec){
-      const row=(await $.agent.list()).find(a=>a.id===id)
       spec=spawns.get(id)
       route=await lostBinding($,id)||spec?.route||identity(row?.type)
       if(!route&&row?.type?.startsWith(namespace))route={model:row.type,title:row.type,echoes:[],lost:true}
@@ -422,6 +521,10 @@ export function register(on){
     spawns.delete(id)
     started.set(id,e.turnId)
     if(!known){
+      // AgentInfo.effort excludes inherited settings. turn.step.effort
+      // includes the parent model's defaults and may already be capped.
+      if(!route.lost&&route.effort==null&&row?.effort!=null)
+        route.effortError=pinEffort(route,row.effort)
       bindings.set(id,route)
       await remember($,id,route)
     }
@@ -439,11 +542,13 @@ export function register(on){
     }
     const idle=parked.get(id)
     parked.delete(id)
-    const state={agentId:id,turnId:e.turnId,model:route.model,title:route.title,route,speed,
+    const state={agentId:id,turnId:e.turnId,model:route.target||route.model,title:route.title,route,speed,
+      stage:'等待授權或啟動',preview:'',recent:[],notices:0,lastNotice:0,firstDelta:true,
       prompt,source:spec?.source||(known?'續跑':'agent.list'),spawnMode:spec?.spawnMode,
       resuming:known,lost:route.lost||(known&&!idle?.token),
       token:idle?.token||null,cwd:idle?.cwd,workspaceMode:idle?.workspaceMode,live:false,buffer:idle?.buffer||'',queued:[]}
     children.set(id,state)
+    redraw($)
     await resolveMode($,state)
     if(!google(state.model)||gemini(state.model)){
       diagnostics.push(state.diagnostic)
@@ -511,6 +616,7 @@ export function register(on){
     }
     try{
       await startChild($,state,grant)
+      showProgress($,state,state.resuming?'正在續跑':'正在連線')
       const heading='▸ '+state.title+' · '+agentId.slice(-6)+(state.resuming?' · 續跑':'')+'\n\n'
       answer+=heading
       yield {kind:'text',index:0,text:heading}
@@ -520,9 +626,13 @@ export function register(on){
         if(m.kind==='ready'){
           state.live=true
           for(const text of state.queued.splice(0))await writeLine($,state,{kind:'steer',text})
+          showProgress($,state,'已連線 · 執行中')
+          await progressNotice($,state,state.stage,true)
           continue
         }
         if(m.kind==='activity'&&m.text){
+          showProgress($,state,m.text)
+          if(state.live)await progressNotice($,state,state.stage)
           const text='\n\n▸ '+m.text+'\n\n'
           answer+=text
           yield {kind:'text',index:0,text}
@@ -530,9 +640,11 @@ export function register(on){
         }
         if(agy&&m.kind==='activity')continue
         if(agy&&m.kind==='permission'){
+          showProgress($,state,'等待 agy 操作授權')
           const folder=gemini(state.model)?JSON.stringify(state.cwd):'獨立暫存目錄'
           const ok=await askOnce($,state.title+' · '+folder+'\n以下是 agy 提供的操作資料：\n'+m.detail+'\n只允許這一次嗎？')
           await writeLine($,state,{kind:'permission-result',ref:m.ref,allowed:ok&&state.live})
+          showProgress($,state,ok?'已單次授權':'操作未獲授權')
           continue
         }
         if(m.kind==='done'){
@@ -542,6 +654,9 @@ export function register(on){
           break
         }
         if(m.kind==='text'){
+          showProgress($,state,null,m.text)
+          if(state.live&&state.notices<24&&Date.now()-state.lastNotice>=5000)
+            await progressNotice($,state,'回覆摘錄 · '+shortText(state.preview,125))
           answer+=m.text
           report+=m.text
           yield {kind:'text',index:0,text:m.text}
@@ -556,6 +671,8 @@ export function register(on){
       yield {kind:'text',index:0,text}
     }
     state.finalReport=report
+    state.stage=state.closed?'已停止':'回報中'
+    redraw($)
     if(state.auto){
       const input={message:report}
       state.handedBack=true
@@ -571,6 +688,10 @@ export function register(on){
     const state=e.agentId&&children.get(e.agentId)
     if(state&&state.turnId===e.turnId){
       children.delete(e.agentId)
+      if(expanded===e.agentId)expanded=null
+      state.preview=''
+      state.recent=[]
+      redraw($)
       if(e.isAborted||e.reason==='error'||!state.finished||state.closed||!state.token){
         if(e.isAborted&&state.token)try{await writeLine($,state,{kind:'cancel'})}catch{}
         await closeChannel($,state)
@@ -590,6 +711,7 @@ export function register(on){
     parked.clear()
     bindings.clear()
     children.clear()
+    calls.clear()
     spawns.clear()
     started.clear()
     diagnostics.length=0

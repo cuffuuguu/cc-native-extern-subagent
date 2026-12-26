@@ -2,7 +2,7 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows + Linux · Experimental · v0.12.0 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.13.0 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 This repository is a community Claude Code plugin marketplace. It is independent of Anthropic, OpenAI and Google.
 
@@ -19,6 +19,22 @@ Install Git, Node.js (tested with v24), [Claude Code](https://code.claude.com/do
 See [Install in Claude Code](#install-in-claude-code) for the same marketplace commands on both platforms.
 
 **Validation scope.** Tested the Linux CLI and sandbox startup in Ubuntu 24.04 on WSL 2, with Claude Code 2.1.358, Codex 0.180.0, agy 1.6.4 and Node 24. The Linux tests use simulated provider responses to verify the wire protocol. No signed-in Linux inference or accelerated billing was tested.
+
+## Choose reasoning effort per agent
+
+Run `/all-agents` to see the levels for each model. Ask Claude to set the native [Agent effort](https://code.claude.com/docs/en/sub-agents#choose-an-effort-level) separately on each call. For example, when both models and levels appear in your list, try this.
+
+> Ask Luna at medium effort and Helium at high effort to compute 19 × 27 independently. Use no tools or files. Compare the two reports.
+
+Claude passes `effort` alongside `subagent_type`. The plugin lists only levels shared by the model catalog and Agent (`low`, `medium`, `high`, `xhigh`, `max`). A specific unavailable level stops the task. Update stale provider catalogs and run `/native-extern-subagent refresh`. Higher effort can increase time and usage. The selection stays with the child across steering and resumption. Start a new child to change it.
+
+Codex receives the request through [turn/start](https://learn.chatgpt.com/docs/app-server). Gemini uses the exact variant from `agy models` and checks the model and, where separate, `thought_level` via [ACP](https://antigravity.google/docs/ide/extensions/acp/). Omit effort to preserve the previous defaults. Luna prefers low when listed, other Codex models use Codex settings, and agy prefers low where available. The plugin ignores inherited parent effort. Speed is independent.
+
+## See work in progress
+
+While a child is running, click its model name above the main prompt for recent activity and a rolling preview of its public reply. Match parallel tasks by the last six characters of the agent ID. The plugin also labels the background task row and sends occasional system notices to the child transcript. Notices may persist with the conversation. The preview closes when the task ends.
+
+Claude Desktop controls the built-in **Model** field and can show the host Claude model there. Check the external model, provider and requested effort in the task label and progress display. These labels describe the route requested by the plugin. Some clients buffer the child transcript or hide notices. A provider can be silent between events. The plugin does not show private reasoning, raw terminal output or native diff cards.
 
 ## Codex speed
 
@@ -109,7 +125,7 @@ During a task, send a follow-up to the same agent ID. After completion, the plug
 
 | Command | Purpose |
 | --- | --- |
-| `/all-agents` | List registered types, model names and aliases. Unconfirmed built-ins appear separately. |
+| `/all-agents` | List registered types, model names, effort levels and aliases. Unconfirmed built-ins appear separately. |
 | `/native-extern-subagent refresh` | Refresh the provider catalogs. |
 | `/native-extern-subagent status` | Check active and resumable agents, agent ID suffixes and project authorization. |
 | `/codex-steer [suffix] message` | Steer a running Codex task. |

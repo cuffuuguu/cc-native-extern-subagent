@@ -62,7 +62,7 @@ console.log('gemini-helium-low\\tGemini Helium (Low)')`)
 test('Codex on Linux validates sandbox then sends each speed only on its own turn',linux,async t=>{
   const {env,install,worker}=workspace(t)
   writeFileSync(join(env.CODEX_HOME,'models_cache.json'),JSON.stringify({models:[
-    {slug:'gpt-sample',visibility:'list',service_tiers:[{id:'priority'},{id:'ultrafast'}]}
+    {slug:'gpt-sample',supported_reasoning_levels:[{effort:'high'}],visibility:'list',service_tiers:[{id:'priority'},{id:'ultrafast'}]}
   ]}))
   install('codex',`const args=process.argv.slice(2)
 if(args.includes('mcp')){console.log('[]');process.exit(0)}
@@ -84,21 +84,21 @@ require('readline').createInterface({input:process.stdin}).on('line',s=>{
    const turn={id:'turn'+String(++serial)},threadId=p.threadId
    reply({turn})
    emit({method:'turn/started',params:{threadId,turn}})
-   const delta=JSON.stringify([threadId,p.serviceTierForTurn||'inherit',p.approvalsReviewer])
+   const delta=JSON.stringify([threadId,p.serviceTierForTurn||'inherit',p.approvalsReviewer,p.effort])
    emit({method:'item/agentMessage/delta',params:{threadId,turnId:turn.id,itemId:'msg',delta}})
    emit({method:'turn/completed',params:{threadId,turn:{...turn,status:'completed'}}})
  }else reply(null)
 })`)
   const speeds=['fast','ultrafast','default','inherit']
-  const responses=await worker('bridge',['gpt-sample','child'],speeds.map((speed,i)=>({kind:i?'resume':'prompt',text:'test',speed})))
-  assert.deepEqual(responses.map(x=>JSON.parse(x)),['priority','ultrafast','default','inherit'].map(v=>['worker',v,'auto_review']))
+  const responses=await worker('bridge',['gpt-sample','child'],speeds.map((speed,i)=>({kind:i?'resume':'prompt',text:'test',effort:'high',speed})))
+  assert.deepEqual(responses.map(x=>JSON.parse(x)),['priority','ultrafast','default','inherit'].map(v=>['worker',v,'auto_review','high']))
 })
 test('Linux agy launches ACP with the project sandbox, keeps the selected mode and resumes',linux,async t=>{
   const {cwd,worker,install}=workspace(t)
   install('agy',`const args=process.argv.slice(2)
 if(args.join(' ')==='login --status'){console.log('Google OAuth');process.exit(0)}
 if(args[0]!=='acp'||!args.includes('--sandbox')||!args.includes('--stdio'))process.exit(2)
-const opts=[['mode','default','auto'],['model','gemini-helium'],['thought_level','low']]
+const opts=[['mode','default','auto'],['model','gemini-helium'],['thought_level','low','high']]
 const configOptions=opts.map(([id,...values])=>({id,currentValue:values[0],options:values.map(value=>({value}))}))
 let count=0
 const emit=x=>console.log(JSON.stringify(x))
@@ -113,12 +113,13 @@ require('readline').createInterface({input:process.stdin}).on('line',s=>{
    configOptions.find(o=>o.id===p.configId).currentValue=p.value
    reply({configOptions})
  }else if(method==='session/prompt'){
+   if(configOptions[2].currentValue!=='high')process.exit(7)
    const text=p.sessionId+' '+configOptions[0].currentValue+' '+p.prompt[0].text
    emit({method:'session/update',params:{sessionId:p.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}})
    reply({stopReason:'end_turn'})
  }else process.exit(4)
 })`)
-  const answers=await worker('antigravity',['gemini-helium-low','child','--project','auto',cwd],
+  const answers=await worker('antigravity',['gemini-helium-high','child','--project','auto',cwd],
     [{kind:'prompt',text:'first'},{kind:'resume',text:'again'}])
   assert.deepEqual(answers,['one auto first','one auto again'])
 })

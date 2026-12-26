@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {register} from './plugins/native-agents/hooks/register.js'
-import {codexRows,agyRows,speedOptions} from './plugins/native-agents/inventory.mjs'
+import {codexRows,agyRows,speedOptions,codexEffort,effortOptions} from './plugins/native-agents/inventory.mjs'
 import {speedFields} from './plugins/native-agents/speed.mjs'
 import {runtimeEnv,linuxBinary,verifySandbox} from './plugins/native-agents/runtime.mjs'
 import {threadOptions,assertPolicy,checkInventory,disableServers,progressTracker} from './plugins/native-agents/codex-policy.mjs'
@@ -17,20 +17,20 @@ import {randomUUID} from 'node:crypto'
 function fixture(real=false){
   const hooks={},agents=[],sent=[],opened=[],closed=[],queue=new Map(),procs=new Map(),rows=[]
   const root=fileURLToPath(new URL('./plugins/native-agents',import.meta.url))
-  const questions=[],choices=[]
+  const questions=[],choices=[],notices=[]
   const engine={mode:undefined,inventory:{
-    codex:codexRows(['gpt-6.3-astra','gpt-6-luna'].map(slug=>({slug,visibility:'list'}))),
-    agy:agyRows('gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)')
+    codex:codexRows(['gpt-6.3-astra','gpt-6-luna'].map(slug=>({slug,visibility:'list',supported_reasoning_levels:['low','medium','high','xhigh','max'].map(effort=>({effort}))}))),
+    agy:agyRows('gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-helium-medium\tGemini Helium (Medium)\ngemini-helium-high\tGemini Helium (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)')
   }}
   const testProject=real?mkdtempSync(join(tmpdir(),'agy-workspace-')):root
   const $={plugin:{root},store:new Map(),session:{cwd:async()=>engine.cwd||testProject,version:async()=>({version:'2.1.358'}),
-    usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
+    append:async m=>notices.push(m),usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
     state:{get:async ref=>{
       assert.deepEqual(ref,{plugin:'engine',key:'mode'})
       if(engine.error)throw Error('unavailable')
       return {value:engine.mode,version:1}
     }},
-    command:{register:async()=>{}},ui:{ask:async question=>{
+    command:{register:async()=>{}},ui:{resolve:()=>({Box:p=>p,Text:p=>p,Button:p=>p}),invalidate:()=>{},ask:async question=>{
       questions.push(question)
       return choices.shift()??(question.startsWith('Gemini · Google Antigravity')?'Auto（這次）':
         question.includes('OpenAI Auto-review')?'允許這一次':'拒絕')
@@ -64,7 +64,7 @@ function fixture(real=false){
       },
       async close({token}){closed.push(token);procs.get(token)?.p.stdin.end()}
     }}
-  register((event,...args)=>{hooks[args[0]?.command||event]=args.at(-1)})
+  register((event,...args)=>{hooks[args[0]?.command||args[0]?.component||event]=args.at(-1)})
   let ready
   const run=async(name,e={},next=x=>x)=>{
     if(!ready)ready=hooks['session.start']($,{},x=>x)
@@ -75,17 +75,83 @@ function fixture(real=false){
       return value
     }
   }
-  const start=async(id,type,prompt,mode='auto')=>{
-    await run('agent.spawn',{prompt,subagentType:type,permissionMode:mode},()=>({agentId:id}))
+  const start=async(id,type,prompt,mode='auto',effort)=>{
+    const tool_use_id='call-'+id
+    const result=await run('tool.call',{tool:'Agent',tool_use_id,subagent_type:type,effort},()=>
+      run('agent.spawn',{prompt,subagentType:type,tool_use_id,permissionMode:mode},()=>({agentId:id})))
+    if(result.deny)throw Error(result.deny)
     const e={agentId:id,turnId:'turn-'+id,index:0,text:'NEVER RELAY PARENT CONTEXT'}
     await run('turn.start',e)
     return e
   }
   const step=e=>hooks['turn.step']($,e,async function*(){yield {kind:'text',text:'native'}})
   const collect=async e=>{const out=[];for await(const chunk of step(e))out.push(chunk);return out}
-  return {hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store,testProject}
+  return {hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store,testProject,notices}
 }
 const luna='native-extern-subagent:gpt-luna',helium='native-extern-subagent:gemini-helium'
+test('Effort comes only from the provider catalog and the native Agent options',()=>{
+  assert.deepEqual(effortOptions({supportedReasoningEfforts:[{reasoningEffort:'medium'},{reasoningEffort:'high'},'ultra','persistent','high']}),['medium','high'])
+  const m={id:'gpt-6-luna',efforts:['low','medium']}
+  assert.equal(codexEffort(m),'low')
+  assert.equal(codexEffort({...m,efforts:['medium']}),undefined)
+  assert.throws(()=>codexEffort(m,'high'),/未提供/)
+  assert.throws(()=>codexEffort(undefined,'medium'),/目錄/)
+  const [g]=agyRows('gemini-test-xhigh\tGemini Test (XHigh)\ngemini-test-low\tGemini Test (Low)')
+  assert.equal(g.id,'gemini-test-low')
+  assert.deepEqual(g.variants,{low:'gemini-test-low',xhigh:'gemini-test-xhigh'})
+})
+
+test('Same-model calls are independent, keep their own effort and ignore parent turn defaults',async()=>{
+  const f=fixture()
+  const calls=await Promise.all(['low','max',undefined].map((v,i)=>f.start('same'+i,luna,'task'+i,'auto',v)))
+  for(const e of calls.reverse()){
+    f.queue.set('gpt-6-luna',[{kind:'ready'},{kind:'text',text:'ok'},{kind:'done'}])
+    await f.collect({...e,effort:'high'})
+  }
+  assert.deepEqual(f.sent.map(m=>[m.text,m.effort]),[['task2',undefined],['task1','max'],['task0','low']])
+  assert.match((await f.run('agent.spawn',{resume:{agentId:'same0'},subagentType:luna,effort:'high'})).deny,/原推理/)
+  assert.equal((await f.run('agent.spawn',{subagentType:'Explore',effort:'max'})).effort,'max')
+})
+
+test('Invalid effort or a mismatched Google model variant fails before authorization',async()=>{
+  const f=fixture()
+  f.engine.inventory.agy.find(m=>m.name==='gemini-helium').variants.high='gemini-other-high'
+  await assert.rejects(f.start('a',helium,'test','auto','high'),/low \/ medium/)
+  await assert.rejects(f.start('b',luna,'test','auto','ultra'),/不支援/)
+  assert.match((await f.run('all-agents')).text,/推理 low \/ medium/)
+  assert.ok(f.agents.some(a=>a.name==='gemini-helium'&&a.description.includes('low, medium.')))
+  f.rows.push({id:'early',type:helium,effort:'max'})
+  const e={agentId:'early',turnId:'early',index:0,text:'test'}
+  await f.run('turn.start',e)
+  assert.match((await f.collect(e))[0].text,/不支援/)
+  assert.equal(f.opened.length+f.questions.length,0)
+})
+
+test('Live progress identifies the child before completion, respects hidden rows and leaves host metadata untouched',async()=>{
+  const f=fixture(),id='child-abcdef'
+  const e=await f.start(id,helium,'task','auto','high')
+  f.queue.set('gemini-helium-high',[{kind:'ready'},{kind:'activity',text:'run test'},{kind:'text',text:'public reply'},{kind:'done'}])
+  const stream=f.step(e)
+  const props={id,model:'host',label:'host'}
+  const row=async p=>(await f.run('AgentRow',{props:p})).props
+  const band=()=>f.run('AbovePrompt',{props:{}})
+  assert.match((await stream.next()).value.text,/Helium · agy · high/)
+  assert.match((await stream.next()).value.text,/run test/)
+  assert.equal(f.notices[0].agentId,id)
+  assert.match(f.notices[0].message.content[0].text,/Helium · agy · high/)
+  assert.equal((await row(props)).model,'host')
+  assert.match((await row(props)).label,/Helium.*high.*run test/)
+  assert.equal((await row({...props,isHidden:true})).label,'host')
+  assert.equal((await row({...props,id:'unrelated'})).label,'host')
+  await stream.next()
+  assert.doesNotMatch(JSON.stringify(await band()),/public reply/)
+  await (await band()).children[0].children[0].onPress()
+  assert.match(JSON.stringify(await band()),/public reply/)
+  assert.equal(f.opened[0][2],'gemini-helium-high')
+  for await(const _ of stream){}
+  assert.equal((await band()).children,undefined)
+})
+
 test('Speed is an opt-in Codex-only per-turn choice. Active turns and agy keep their settings',async()=>{
   const f=fixture()
   f.engine.inventory.codex=codexRows([
@@ -505,7 +571,8 @@ test('Claude owns the main conversation and native agents, no routing or permiss
   const f=fixture()
   await f.run('session.start')
   assert.deepEqual(f.agents.map(a=>a.name),['gpt','gpt-luna','gemini','gemini-carbon','gemini-helium','gemini-hydrogen'])
-  for(const name of ['ui.render','prompt.submit','tool.judge','classic.PreToolUse','agent.report'])assert.ok(!f.hooks[name])
+  for(const name of ['prompt.submit','tool.judge','classic.PreToolUse','agent.report'])assert.ok(!f.hooks[name])
+  assert.equal(await f.run('AbovePrompt',{props:{}},()=>null),null)
   for(const e of [{turnId:'primary'},await f.start('h','general-purpose','test')]){
     await f.run('turn.start',e)
     assert.equal((await f.collect(e))[0].text,'native')
@@ -520,20 +587,24 @@ for(const real of [false,true])test(real?'Live low-cost independent Luna and Hel
   const f=fixture(real)
   await f.run('session.start')
   const tasks=['Compute 19 times 27. Reply only L= followed by the number.','Compute 23 times 31. Reply only G= followed by the number.'].map(t=>t+' Use no tools, files, commands or delegation.')
-  const agents=await Promise.all([f.start('l',luna,tasks[0]),f.start('g',helium,tasks[1])])
+  const agents=await Promise.all([f.start('l',luna,tasks[0],'auto','medium'),f.start('g',helium,tasks[1],'auto','medium')])
   const expected=['L=513','G=713']
-  const models=['gpt-6-luna','gemini-helium-low']
+  const models=['gpt-6-luna','gemini-helium-medium']
   expected.forEach((text,i)=>f.queue.set(models[i],[{kind:'text',text},{kind:'done'}]))
   try{
     const replies=await Promise.all(agents.map(f.collect))
     assert.equal(f.opened.length,2)
     for(const [i,out] of replies.entries()){
+      assert.match(out[0].text,/medium/)
+      assert.doesNotMatch(out[0].text,/\(Low\)/)
       const answer=out.filter(v=>v.kind==='text').map(v=>v.text).join('').trim()
       assert.ok(answer.endsWith(expected[i]))
       assert.equal(out.find(v=>v.kind==='tool').name,'SubagentHandback')
       assert.equal(JSON.parse(out.find(v=>v.kind==='input').json).message,expected[i])
     }
     assert.equal(f.sent.length,2)
+    assert.equal(f.sent.find(m=>m.text===tasks[0]).effort,'medium')
+    assert.equal(f.sent.find(m=>m.text===tasks[1]).effort,undefined)
     for(const r of f.sent)assert.deepEqual(f.opened[r.token-1].slice(2,4),[models[tasks.indexOf(r.text)],'child'])
   }finally{for(const e of agents)await f.run('turn.complete',e);await f.run('session.end')}
   assert.deepEqual(f.closed.sort(),[1,2])

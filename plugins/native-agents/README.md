@@ -1,4 +1,4 @@
-# Native Extern Subagent 0.12.0 · Claude 原生子代理
+# Native Extern Subagent 0.13.0 · Claude 原生子代理
 
 ### Linux 與 WSL 2 設定
 
@@ -11,6 +11,20 @@
 Windows 與 Linux 共用下方的市集安裝指令。
 
 已在 Ubuntu 24.04（WSL 2）驗證 Linux 引擎、工具啟動與沙箱。外部模型回覆和速度欄位以模擬通訊測試，未在 Linux 登入真實帳號推論或驗證加速計費。
+
+### 指定子代理推理強度
+
+先用 `/all-agents` 查每款模型可選的等級。如果清單有以下模型與等級，可直接對 Claude 說「請讓 Luna 用 medium、Helium 用 high，各自算 19 × 27，不使用工具或檔案，最後比較兩份回報。」
+
+Claude 在每次派工的 [Agent 工具](https://code.claude.com/docs/en/sub-agents#choose-an-effort-level) 填寫 `effort`。可選範圍取模型目錄與 Agent 支援等級的交集，最多有 `low`、`medium`、`high`、`xhigh`、`max`。清單顯示「僅預設」時請省略該欄位。指定不支援的等級會停止，可先更新供應商目錄，再執行 `/native-extern-subagent refresh`。較高強度可能增加時間與用量。插話和續跑沿用原本等級，換強度請另開任務。
+
+GPT 的等級透過 [Codex turn/start](https://learn.chatgpt.com/docs/app-server) 傳送。Gemini 選用 `agy models` 列出的完整型號，透過 [ACP](https://antigravity.google/docs/ide/extensions/acp/) 核對模型與可獨立設定的 `thought_level`。未指定時，Luna 和 agy 在有 low 時優先使用 low，其他 GPT 模型沿用 Codex 設定。外掛不套用主對話繼承的推理強度。GPT 速度可另外調整。
+
+### 查看即時進度
+
+任務執行中，點主對話輸入框上方的外部模型名稱，展開最近活動與公開回覆摘錄。平行任務可用代理 ID 末六碼區分。任務結束時預覽會收起。外掛也會更新背景任務列，並在子代理對話中間隔加入系統通知，這些通知可能隨對話保留。
+
+Claude 桌面版詳細頁的「模型」由宿主控制，仍可能顯示主代理的 Claude 型號。請看任務標題和進度列中的外部型號、來源及指定強度。這些是外掛要求的設定。部分客戶端可能延後顯示子代理對話或隱藏通知。供應商未送出事件時，進度會停留在上一筆。外掛不顯示私密推理、完整命令輸出或原生檔案差異卡。
 
 ### Codex 速度
 

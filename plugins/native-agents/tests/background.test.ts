@@ -4,8 +4,8 @@ async function loadTestCatalog($,on){
   const specs=[]
   on('store.get',()=>({value:undefined}))
   on('process.run',()=>({value:{exitCode:0,stderr:'',stdout:JSON.stringify({
-    codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna',speeds:['priority']}],
-    agy:[{name:'gemini-helium',id:'gemini-helium-low',label:'Gemini Helium (Low)'}]
+    codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna',speeds:['priority'],efforts:['low','high']}],
+    agy:[{name:'gemini-helium',id:'gemini-helium-low',label:'Gemini Helium (Low)',efforts:['low','high'],variants:{low:'gemini-helium-low',high:'gemini-helium-high'}}]
   })}}))
   on('command.register',(_,e)=>({value:{command:e.name}}))
   on('agent.register',(_,e)=>{
@@ -57,8 +57,9 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
   const agentId='a012345678'
   const gemini=provider==='gemini'
   let opens=0,kind='native-extern-subagent:'+(gemini?'gemini-helium':'gpt-luna')
-  const sent=[],parts=[]
-  on('agent.list',()=>({value:[{id:agentId,type:kind,status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
+  const sent=[],parts=[],notices=[]
+  on('session.append',(_,e,next)=>{notices.push(e);return next(e)})
+  on('agent.list',()=>({value:[{id:agentId,type:kind,effort:opens?'low':'high',status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
   on('state.get',()=>({value:{value:'auto',version:1}}))
   on('session.cwd',()=>({value:'/tmp/nes-test'}))
   on('tool.call',{tool:'AskUserQuestion'},(_,e)=>({result:{questions:e.questions,answers:{[e.questions[0].question]:gemini?'Auto（本會話）':'允許這一次'}}}))
@@ -69,6 +70,7 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
   on('process.open',(_,e)=>{
     opens++
     if(gemini){
+      expect(e.argv[2]).toBe('gemini-helium-high')
       expect(e.cwd.replaceAll('\\','/').endsWith('/tmp/nes-test')).toBe(true)
       expect(e.argv.slice(-3,-1)).toEqual(['--project','auto'])
       expect(e.argv.at(-1).replaceAll('\\','/').endsWith('/tmp/nes-test')).toBe(true)
@@ -85,6 +87,11 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
     for await(const p of $.turn.step({agentId,turnId,index:0,messageCount:1,model:'test'})){
       parts.push(p)
       if(turnId==='initial'&&p.text==='hi'){
+        const ui=await $.ui.mount({component:'AbovePrompt',plugin:'native-extern-subagent',requestId:'test',surface:'desktop',viewport:{columns:100,rows:40},props:{bodyColumns:80,maxRows:20,hasSurvey:false,isCollapsed:false,isWorking:true}})
+        expect(await ui.find({type:'Button',text:/high/})).toBeTruthy()
+        await ui.press({key:'progress-'+agentId})
+        expect(await ui.find({type:'Text',text:/hi$/})).toBeTruthy()
+        await ui.unmount()
         await $.session.send({origin:{kind:'model'},to:agentId,text:'new detail'})
         expect(sent.map(m=>m.kind)).toEqual(['prompt','steer'])
       }
@@ -97,6 +104,10 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
     }
   }
   expect(opens).toBe(1)
+  expect(notices.length).toBe(2)
+  expect(notices[0].agentId).toBe(agentId)
+  expect(notices[0].message.content[0].text).toMatch(/high/)
+  if(!gemini)expect(sent.map(m=>m.effort)).toEqual(['high',undefined,'high'])
   expect(sent.map(m=>m.kind)).toEqual(['prompt','steer','resume'])
   expect(parts.filter(p=>p.kind==='tool').map(p=>p.name)).toEqual(['SubagentHandback','SubagentHandback'])
   await $.session.end({sessionId:'test'})

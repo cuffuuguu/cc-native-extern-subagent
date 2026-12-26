@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {threadOptions,assertPolicy,disableServers,checkInventory,progressTracker} from './codex-policy.mjs'
 
-import {readCodex} from './inventory.mjs'
+import {readCodex,codexEffort} from './inventory.mjs'
 import {runtimeEnv,codexBinary,verifySandbox} from './runtime.mjs'
 import {speedFields} from './speed.mjs'
 const model=process.argv[2]
@@ -113,7 +113,7 @@ async function start(){
   createInterface({input:child.stdout}).on('line',line=>{
     try{handle(JSON.parse(line))}catch(e){fail(e instanceof SyntaxError?'無法解析 Codex 回應。':e.message)}
   })
-  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.12.0'},capabilities:{experimentalApi:true}})
+  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.13.0'},capabilities:{experimentalApi:true}})
   send({method:'initialized'})
   const {account}=await call('account/read',{refreshToken:false})
   if(account?.type!=='chatgpt')throw Error('請先用 ChatGPT 登入 Codex。本外掛不使用 API 金鑰。')
@@ -156,12 +156,14 @@ async function receive(m){
     checkInventory(await call('mcpServerStatus/list',{threadId:thread}))
   }
   if(shuttingDown)return
-  const tier=await speedFields(m.speed,readCodex().find(entry=>entry.id===model),call)
+  const current=readCodex().find(entry=>entry.id===model)
+  const effort=codexEffort(current,m.effort)
+  const tier=await speedFields(m.speed,current,call)
   if(shuttingDown)return
   const requested={fast:'Fast',ultrafast:'Ultrafast',default:'Standard'}[m.speed]
-  emit({kind:'activity',text:model+(requested?' · 已請求 '+requested:'')+' · '+(resume?'沿用原 Codex 對話':'Codex 工作區沙箱')+' · OpenAI Auto-review 已啟用'})
+  emit({kind:'activity',text:model+(effort?' · 推理請求 '+effort:' · 沿用 Codex 推理設定')+(requested?' · 已請求 '+requested:'')+' · '+(resume?'沿用原 Codex 對話':'Codex 工作區沙箱')+' · OpenAI Auto-review 已啟用'})
   const started=await call('turn/start',{threadId:thread,...tier,approvalPolicy:'on-request',approvalsReviewer:'auto_review',
-    ...(model==='gpt-6-luna'?{effort:'low'}:{}),input:[{type:'text',text:m.text}]})
+    ...(effort?{effort}:{}),input:[{type:'text',text:m.text}]})
   if(turn&&turn!==started.turn.id)throw Error('Codex 啟動的回合不符。')
   turn=started.turn.id
 }

@@ -29,6 +29,22 @@ export function speedOptions(m){
   return [...(ids.includes('priority')?['priority']:ids.includes('fast')?['fast']:[]),
     ...(ids.includes('ultrafast')?['ultrafast']:[])]
 }
+// Claude Agent.effort accepts only these settings. Provider-specific modes
+// such as automatic delegation must never be inferred from "max".
+const nativeLevels=['low','medium','high','xhigh','max']
+export function effortOptions(model){
+  const raw=model.supported_reasoning_levels??model.supportedReasoningEfforts??[]
+  if(!Array.isArray(raw))return []
+  const levels=new Set(raw.map(v=>v?.effort??v?.reasoningEffort??v))
+  return nativeLevels.filter(level=>levels.has(level))
+}
+export function codexEffort(model,requested){
+  if(!model)throw Error('Codex 目錄找不到原型號。')
+  if(requested==null)return model.id==='gpt-6-luna'&&model.efforts?.includes('low')?'low':undefined
+  if(!nativeLevels.includes(requested)||!model.efforts?.includes(requested))
+    throw Error(model.id+' 未提供所選推理強度，請重新整理目錄。')
+  return requested
+}
 export function codexRows(models){
   return unique(models.filter(m=>m.visibility==='list'&&!m.hidden&&
     typeof m.slug==='string'&&/^[a-z0-9][a-z0-9._-]{0,70}$/.test(m.slug))
@@ -36,7 +52,7 @@ export function codexRows(models){
       const id=m.slug
       const label=String(m.display_name||id).replace(/^gpt-([\d.]+)[ -]/i,'GPT-$1 ').replace(/[^a-zA-Z0-9. ()_-]/g,'').slice(0,68)
       const speeds=speedOptions(m)
-      return {name:stable.get(id)||'codex-'+slug(id),id,label:label||id,...(speeds.length?{speeds}:{})}
+      return {name:stable.get(id)||'codex-'+slug(id),id,label:label||id,efforts:effortOptions(m),...(speeds.length?{speeds}:{})}
     }))
 }
 export function readCodex(){
@@ -53,12 +69,15 @@ export function agyRows(output){
     let spec
     try{spec=modelSpec(id)}catch{continue}
     const {base,level}=spec
-    if(grouped.has(base)&&levels.indexOf(grouped.get(base).level)<=levels.indexOf(level))continue
-    grouped.set(base,{id,label:pair[2],level})
+    if(!grouped.has(base))grouped.set(base,new Map())
+    grouped.get(base).set(level,{id,label:pair[2]})
   }
-  return unique([...grouped].map(([base,{id,label}])=>({
-    name:base.startsWith('gemini-')&&stable.has(base)?stable.get(base):'agy-'+slug(base),id,label
-  })))
+  return unique([...grouped].map(([base,variants])=>{
+    const {id,label}=variants.get(levels.find(level=>variants.has(level)))
+    const efforts=nativeLevels.filter(level=>variants.has(level))
+    return {name:base.startsWith('gemini-')&&stable.has(base)?stable.get(base):'agy-'+slug(base),id,label,
+      efforts,variants:Object.fromEntries(efforts.map(level=>[level,variants.get(level).id]))}
+  }))
 }
 function readAgy(){
   const env=runtimeEnv('agy')
