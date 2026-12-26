@@ -1,9 +1,9 @@
 {
   "name": "native-extern-subagent",
-  "version": "0.11.0",
+  "version": "0.12.0-beta.1",
   "license": "MIT",
-  "repository": "https://github.com/cuffuuguu/native-extern-subagent",
-  "homepage": "https://github.com/cuffuuguu/native-extern-subagent",
+  "repository": "https://github.com/cuffuuguu/cc-native-extern-subagent",
+  "homepage": "https://github.com/cuffuuguu/cc-native-extern-subagent",
   "description": "Claude 原生子代理。Codex 與 Gemini 可經獨立授權在目前專案工作，分別使用 OpenAI Auto-review 和官方 agy 權限管理。",
   "author": {
     "name": "cuffuuguu"

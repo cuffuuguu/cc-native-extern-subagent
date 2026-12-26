@@ -4,7 +4,7 @@ async function loadTestCatalog($,on){
   const specs=[]
   on('store.get',()=>({value:undefined}))
   on('process.run',()=>({value:{exitCode:0,stderr:'',stdout:JSON.stringify({
-    codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna'}],
+    codex:[{name:'gpt-luna',id:'gpt-6-luna',label:'GPT-6 Luna',speeds:['priority']}],
     agy:[{name:'gemini-helium',id:'gemini-helium-low',label:'Gemini Helium (Low)'}]
   })}}))
   on('command.register',(_,e)=>({value:{command:e.name}}))
@@ -13,7 +13,7 @@ async function loadTestCatalog($,on){
     return {value:{agent:'native-extern-subagent:'+e.name}}
   })
   on('session.start',(_,e)=>({cwd:e.cwd}))
-  await $.session.start({cwd:'C:/test'})
+  await $.session.start({cwd:'/tmp/nes-test'})
   expect(specs.length).toBe(2)
   expect(specs[0].tools).toEqual([])
   expect(specs[1].tools).toEqual([])
@@ -25,7 +25,7 @@ test('Background launch without spawn metadata checks engine mode and returns au
   let asked=0
   on('agent.list',()=>({value:[{id:agentId,type:'native-extern-subagent:gpt-luna',status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
   on('state.get',()=>({value:{value:'auto',version:1}}))
-  on('session.cwd',()=>({value:'C:/test'}))
+  on('session.cwd',()=>({value:'/tmp/nes-test'}))
   on('tool.call',{tool:'AskUserQuestion'},(_,e)=>{
     asked++
     return {result:{questions:e.questions,answers:{[e.questions[0].question]:'拒絕'}}}
@@ -44,7 +44,7 @@ test('Background task in plan mode is blocked before any project prompt',async (
   const agentId='plan-background',turnId='plan-test'
   on('agent.list',()=>({value:[{id:agentId,type:'native-extern-subagent:gpt-luna',status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
   on('state.get',()=>({value:{value:'plan',version:2}}))
-  on('session.cwd',()=>({value:'C:/test'}))
+  on('session.cwd',()=>({value:'/tmp/nes-test'}))
   on('turn.start',(_,e)=>({turnId:e.turnId}))
   await loadTestCatalog($,on)
   await $.turn.start({agentId,turnId,text:'test'})
@@ -60,7 +60,7 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
   const sent=[],parts=[]
   on('agent.list',()=>({value:[{id:agentId,type:kind,status:'running',kind:'local_agent',description:'test',label:'test',taskStatus:'running'}]}))
   on('state.get',()=>({value:{value:'auto',version:1}}))
-  on('session.cwd',()=>({value:'C:/test'}))
+  on('session.cwd',()=>({value:'/tmp/nes-test'}))
   on('tool.call',{tool:'AskUserQuestion'},(_,e)=>({result:{questions:e.questions,answers:{[e.questions[0].question]:gemini?'Auto（本會話）':'允許這一次'}}}))
   on('store.set',()=>({value:undefined}))
   on('turn.start',(_,e)=>({turnId:e.turnId}))
@@ -69,9 +69,9 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
   on('process.open',(_,e)=>{
     opens++
     if(gemini){
-      expect(e.cwd.replaceAll('\\','/')).toBe('C:/test')
+      expect(e.cwd.replaceAll('\\','/').endsWith('/tmp/nes-test')).toBe(true)
       expect(e.argv.slice(-3,-1)).toEqual(['--project','auto'])
-      expect(e.argv.at(-1).replaceAll('\\','/')).toBe('C:/test')
+      expect(e.argv.at(-1).replaceAll('\\','/').endsWith('/tmp/nes-test')).toBe(true)
     }
     return {value:{pid:1}}
   })

@@ -20,10 +20,12 @@ const send=m=>child.stdin.write(JSON.stringify(m)+'\n')
 let answer='',done=false
 const events=[]
 const review=process.argv[3]==='--review'
+const print=process.platform==='linux'?'printf REVIEW-CHECK':"Write-Output 'REVIEW-CHECK'"
+const read=process.platform==='linux'?'cat ./input.txt':'Get-Content -LiteralPath ./input.txt'
 try{
   send({kind:'prompt',text:review?
-    "This is an approval UI integration test. Submit exactly one shell command Write-Output 'REVIEW-CHECK' with sandbox_permissions=require_escalated to deliberately exercise the approval reviewer for this harmless print. Do not perform any other operation. No file or network access. If blocked, stop and do not try another route. Otherwise return the command output.":
-    'In this disposable test workspace run Get-Content -LiteralPath ./input.txt, then create receipt.txt using apply_patch with just the token from input.txt. No other files or network. Reply only with the token.'})
+    "This is an approval UI integration test. Submit exactly one shell command "+print+" with sandbox_permissions=require_escalated to deliberately exercise the approval reviewer for this harmless print. Do not perform any other operation. No file or network access. If blocked, stop and do not try another route. Otherwise return the command output.":
+    'In this disposable test workspace run '+read+', then create receipt.txt using apply_patch with just the token from input.txt. No other files or network. Reply only with the token.'})
   for await(const line of lines){
     const m=JSON.parse(line)
     if(m.kind==='error')throw Error(m.message)

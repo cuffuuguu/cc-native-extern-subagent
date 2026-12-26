@@ -1,3 +1,16 @@
+const nodeFor=root=>root.startsWith('/')?'node':'node.exe'
+const speedLabels={inherit:'沿用 Codex 設定',default:'Standard',fast:'Fast',ultrafast:'Ultrafast'}
+function speedList(registered,speed){
+  const entries=Array.from(registered.values()).filter(entry=>!google(entry.route))
+  const lines=['Codex 速度 · '+speedLabels[speed]]
+  for(const level of ['fast','ultrafast']){
+    const labels=entries.filter(entry=>entry.speeds.includes(level)).map(entry=>entry.label)
+    lines.push(speedLabels[level]+' · '+(labels.join('、')||'目前目錄無可用型號'))
+  }
+  lines.push('/codex-speed fast | ultrafast | default | inherit')
+  lines.push('只套用於本會話後續的 Codex 回合。加速可能消耗更多額度，受帳號與政策限制。')
+  return {text:lines.join('\n'),isTextDisplayOnly:true}
+}
 const google=id=>id?.startsWith('agy:')
 const gemini=id=>id?.startsWith('agy:gemini-')
 const modelId=id=>google(id)?id.slice(4):id
@@ -76,7 +89,7 @@ async function loadAgents($,registered,notes,refresh){
   try{cache=await $.store.get('agy-catalog-v1')}catch{}
   const cached=!refresh&&Array.isArray(cache?.rows)&&cache.rows.length&&Date.now()-cache.time<3600000
   try{
-    const result=await $.process.run(['node.exe',$.plugin.root+'/inventory.mjs',cached?'--local':'--agy'],
+    const result=await $.process.run([nodeFor($.plugin.root),$.plugin.root+'/inventory.mjs',cached?'--local':'--agy'],
       {timeoutMs:16000,env:{NODE_OPTIONS:'',NODE_PATH:'',OPENAI_API_KEY:'',CODEX_API_KEY:'',ANTHROPIC_API_KEY:'',ANTHROPIC_AUTH_TOKEN:'',GEMINI_API_KEY:'',GOOGLE_API_KEY:''}})
     inventory=JSON.parse(result.stdout)
   }catch{}
@@ -97,10 +110,12 @@ async function loadAgents($,registered,notes,refresh){
           !/^[a-zA-Z0-9. ()_-]{1,80}$/.test(label)||seen.has(name))continue
       if(agy&&(!/^(gemini|claude|gpt)-/.test(id)||/orchestrator/.test(id)))continue
       const route=agy?'agy:'+id:id
+      const speeds=agy||!Array.isArray(item.speeds)?[]:
+        item.speeds.map(v=>v==='priority'?'fast':v).filter(v=>v==='fast'||v==='ultrafast')
       const old=registered.get(name)
       if(old&&google(old.route)!==agy)continue
       seen.add(name)
-      if(old?.route===route&&old.label===label)continue
+      if(old?.route===route&&old.label===label){old.speeds=speeds;continue}
       const provider=agy?'Google Antigravity ACP':'OpenAI Codex'
       const description=agentDescription(name,label,provider)+(gemini(route)?
         ' With project consent, agy runs commands and edits files in this workspace using its own permissions. Never retry actions blocked by Claude.':
@@ -109,7 +124,7 @@ async function loadAgents($,registered,notes,refresh){
         // SubagentHandback is injected at runtime, never in the declared allow-list.
         const reg=await $.agent.register({name,description,tools:agy&&!gemini(route)?['Read']:[],omitClaudeMd:true,
           prompt:'This is an external subagent via '+provider+'. If the integration is unavailable, report the failure. Do not impersonate another model.'})
-        registered.set(name,{route,label,dispose:reg?.dispose})
+        registered.set(name,{route,label,speeds,dispose:reg?.dispose})
       }catch{notes.push('註冊失敗 · '+name)}
     }
     for(const [name,item] of registered){
@@ -196,13 +211,14 @@ async function startChild($,state,grant){
   if(state.closed)throw Error('任務已結束。')
   if(!state.resuming){
     state.cwd=cwd
-    const child=await $.process.open({argv:['node.exe',$.plugin.root+(agy?'/antigravity.mjs':'/bridge.mjs'),modelId(state.model),'child',
+    const child=await $.process.open({argv:[nodeFor($.plugin.root),$.plugin.root+(agy?'/antigravity.mjs':'/bridge.mjs'),modelId(state.model),'child',
       ...(project?['--project',state.workspaceMode,cwd]:[])],
       cwd,env:{NODE_OPTIONS:'',NODE_PATH:'',OPENAI_API_KEY:'',CODEX_API_KEY:'',ANTHROPIC_API_KEY:'',ANTHROPIC_AUTH_TOKEN:'',GEMINI_API_KEY:'',GOOGLE_API_KEY:''}})
     state.token=child.token
   }
   if(state.closed){await closeChannel($,state);throw Error('任務已結束。')}
-  await writeLine($,state,{kind:state.resuming?'resume':'prompt',text:state.prompt})
+  const override=!agy&&state.speed!=='inherit'?{speed:state.speed}:{}
+  await writeLine($,state,{kind:state.resuming?'resume':'prompt',text:state.prompt,...override})
   state.prompt=null
 }
 async function steer($,state,text){
@@ -254,6 +270,7 @@ async function askOnce($,question){
 }
 
 export function register(on){
+  let speed='inherit'
   const spawns=new Map(),children=new Map()
   const bindings=new Map(),parked=new Map()
   const started=new Map(),diagnostics=[]
@@ -266,11 +283,13 @@ export function register(on){
     return answer
   })
   on('session.start',async ($,e,next)=>{
+    speed='inherit'
     registered.clear()
     offers.clear()
     grant.cwd=null
     grant.gemini=null
     await $.command.register({name:'native-extern-subagent',description:'子代理清單、狀態與 Codex、Gemini 的獨立專案授權',argumentHint:'agents | refresh | status | authorize [gemini] | forget [gemini] | release'})
+    await $.command.register({name:'codex-speed',description:'查看或切換本會話 Codex 速度，加速可能增加用量',argumentHint:'status | fast | ultrafast | default | inherit'})
     await $.command.register({name:'all-agents',description:'列出本會話的子代理類型、外部模型與簡稱'})
     await $.command.register({name:'codex-steer',immediate:true,description:'向執行中的 GPT 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
     await $.command.register({name:'gemini-steer',immediate:true,description:'向執行中的 Gemini 子代理補充指示',argumentHint:'[任務尾碼] 補充內容'})
@@ -278,6 +297,17 @@ export function register(on){
     return next(e)
   })
 
+  on('command.run',{command:'codex-speed'},async ($,e)=>{
+    const value=(e.args||'').trim().toLowerCase().replace(/^ultra[ -]fast$/,'ultrafast')
+    if(!value||value==='status')return speedList(registered,speed)
+    if(!['composer','sdk'].includes(e.origin?.kind))return {text:'請在本機主對話手動選擇速度。',isTextDisplayOnly:true}
+    if(!['fast','ultrafast','default','inherit'].includes(value))
+      return {text:'請使用 /codex-speed fast | ultrafast | default | inherit。',isTextDisplayOnly:true}
+    if(['fast','ultrafast'].includes(value)&&!Array.from(registered.values()).some(m=>m.speeds.includes(value)))
+      return {text:'目前目錄沒有支援 '+speedLabels[value]+' 的 Codex 型號，未變更速度。',isTextDisplayOnly:true}
+    speed=value
+    return speedList(registered,speed)
+  })
   on('command.run',{command:'all-agents'},async $=>catalog($,registered,offers,notes))
   on('command.run',{command:'native-extern-subagent'},async ($,e)=>{
     if(e.args?.trim()==='release'){
@@ -318,8 +348,9 @@ export function register(on){
     const names=Array.from(children.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const idle=Array.from(parked.values()).map(s=>s.title+' · '+s.agentId.slice(-6))
     const types=Array.from(registered,([name,item])=>namespace+name+' · '+(google(item.route)?'agy':'Codex')+' · '+item.label+(aliases[name]?'（'+aliases[name]+'）':''))
-    return {text:['0.11.0 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
+    return {text:['0.12.0-beta.1 · 本會話已註冊 '+types.length+' 個外部子代理',...notes,...types,
       'GPT 工具由 Codex 執行，要求 OpenAI Auto-review。'+(grant.cwd?'本會話已授權 '+grant.cwd:'尚未記住專案授權。'),
+      'Codex 速度 · '+speedLabels[speed],
       'Gemini 使用 agy 原生權限。'+(grant.gemini?'本會話已授權 '+grant.gemini.cwd+' · '+grant.gemini.mode:'尚未記住專案授權。'),
       names.length?'執行中：'+names.join('、'):'目前沒有執行中的外部子代理。',
       ...(idle.length?['可續跑：'+idle.join('、')]:[]),
@@ -356,6 +387,9 @@ export function register(on){
       return {deny:'這是舊外掛建立的外部任務，原連線已結束。請重新派工。'}
     const selected=identity(e.subagentType)
     const route=bound||selected
+    if(route&&!google(route.model)&&['fast','ultrafast'].includes(speed)&&
+       !Array.from(registered.values()).some(m=>m.route===route.model&&m.speeds.includes(speed)))
+      return {deny:route.title+' 未列出 '+speedLabels[speed]+'。請用 /codex-speed 查詢或選 default。'}
     if(bound?.lost)return {deny:bound.title+' 原工作階段已中斷。請重新派工，不會改用 Claude。'}
     if(bound&&selected&&bound.model!==selected.model)return {deny:'續跑的模型與原代理不符。'}
     if(!route&&e.subagentType?.startsWith(namespace))return {deny:'外部型號已不可用，未改用 Claude。'}
@@ -405,7 +439,7 @@ export function register(on){
     }
     const idle=parked.get(id)
     parked.delete(id)
-    const state={agentId:id,turnId:e.turnId,model:route.model,title:route.title,route,
+    const state={agentId:id,turnId:e.turnId,model:route.model,title:route.title,route,speed,
       prompt,source:spec?.source||(known?'續跑':'agent.list'),spawnMode:spec?.spawnMode,
       resuming:known,lost:route.lost||(known&&!idle?.token),
       token:idle?.token||null,cwd:idle?.cwd,workspaceMode:idle?.workspaceMode,live:false,buffer:idle?.buffer||'',queued:[]}

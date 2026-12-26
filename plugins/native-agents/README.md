@@ -1,4 +1,28 @@
-# Native Extern Subagent 0.11.0 · Claude 原生子代理
+# Native Extern Subagent 0.12.0-beta.1 · Claude 原生子代理
+
+### Linux 測試分支
+
+支援 Linux 終端裡的 Claude Code CLI，包括 WSL 2 內直接啟動的 Linux CLI。Windows Claude Desktop 的 WSL 工作階段[目前不載入外掛](https://code.claude.com/docs/en/plugins/mods/overview#where-mods-run)。請使用 Linux 端自己的工具與登入，不需複製 Windows 登入資料。
+
+1. 在 Linux 安裝 Git、Node.js（測試使用 v24）及 Claude Code，確認 Claude 可在 PATH 找到 `node`。外部工具會從 Linux 絕對路徑與 `~/.local/bin` 尋找，略過相對路徑和 WSL 的 Windows 磁碟路徑。
+2. 用 GPT 時，安裝官方 Codex CLI 並透過 `codex login` 登入 ChatGPT。先執行一次 Codex 產生模型快取。外掛讀取絕對路徑 `CODEX_HOME` 或預設 `~/.codex` 下的 `models_cache.json`。依[官方沙箱指南](https://learn.chatgpt.com/docs/sandboxing)安裝發行版的 `bubblewrap`，確認 `codex sandbox -- /usr/bin/true` 成功。
+3. 用 Gemini 時，在支援 glibc 的 Linux 安裝[官方 agy CLI](https://antigravity.google/docs/getting-started/?tab=cli)，使用 `agy login` 和 `agy models` 核對登入與型號。專案授權和 agy 沙箱要求仍適用。
+
+在獨立終端試用此分支，避免同一會話重複載入同名外掛。
+
+```bash
+git clone --branch feature/linux-support --single-branch https://github.com/cuffuuguu/cc-native-extern-subagent.git
+cd cc-native-extern-subagent
+claude --plugin-dir "$PWD/plugins/native-agents"
+```
+
+已在 Ubuntu 24.04（WSL 2）驗證 Linux 引擎、工具啟動與沙箱。外部模型回覆和速度欄位以模擬通訊測試，未在 Linux 登入真實帳號推論或驗證加速計費。
+
+### Codex 速度
+
+`/codex-speed` 查看目前設定及各速度支援的型號。用 `/codex-speed fast` 或 `/codex-speed ultrafast` 選擇速度。用 `/codex-speed default` 明確使用標準速度，或用 `/codex-speed inherit` 恢復初始行為，沿用 Codex 設定。
+
+只影響本會話下一個 Codex 任務與續跑回合，不更改正在執行的回合、Claude、Gemini、推理強度或全域設定。加速可能消耗更多額度。外掛依目錄與管理政策檢查可用性，透過 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的 `serviceTierForTurn` 提出要求。若型號不支援，請改用其他速度。回覆顯示「已請求」不保證實際延遲或計費。
 
 ### 登入與常見警告
 
@@ -6,7 +30,7 @@
 
 | 服務 | 首次使用前 |
 | --- | --- |
-| GPT | 安裝 Windows 版 Codex 桌面程式，在 Codex [用 ChatGPT 登入](https://learn.chatgpt.com/docs/auth)，並完成 Windows 沙箱設定。外掛呼叫桌面程式隨附的 Codex，單獨安裝 CLI 不足以執行此版本。 |
+| GPT（Windows） | 安裝 Windows 版 Codex 桌面程式，在 Codex [用 ChatGPT 登入](https://learn.chatgpt.com/docs/auth)，並完成 Windows 沙箱設定。外掛呼叫桌面程式隨附的 Codex，單獨安裝 CLI 不足以執行此版本。 |
 | Gemini | 安裝官方 [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/)，執行 `agy login` 以 Google 帳號登入。用 `agy login --status` 和 `agy models` 核對。這裡使用的是 agy，安裝另一套 Gemini CLI 無法替代。 |
 
 - **專案或命令授權視窗**　請檢查專案路徑、動作及分享範圍。不確定就拒絕。記住專案授權後，供應商仍可能逐項詢問。
@@ -39,10 +63,10 @@ Claude 的計畫模式、禁止詢問模式或無法確認權限時，不能啟�
 - **Google Gemini**　實際介面適用 [Google Antigravity 條款第 6 條](https://antigravity.google/terms/)。該條明列允許透過支援的介面使用未修改的官方執行環境，包含 ACP 前端及由其他代理系統呼叫其作為子代理。外掛只交辦完整任務及補充指示，由原版 agy 自行處理推論、工具和權限。不得把它改成原始模型反代、在官方執行環境外直接使用其 OAuth 憑證、繞過官方程式或共用、匯集及轉售個人額度。第 4 至 6 條亦涵蓋使用者監督責任、資料用途與服務停權風險。
 - **資料與限制**　只有在可信任且允許分享的專案使用。任務、專案檔案與工具結果可能送至相應供應商，公開回報會回到 Claude。依帳號及設定，資料可能被保存、檢視或用於改進服務。請勿交辦未獲授權的資料或機密，使用前請核對 [Google 隱私權政策](https://policies.google.com/privacy) 及 [OpenAI 隱私權政策](https://openai.com/policies/privacy-policy/)。
 
-在 Windows 的 Claude Code 本機工作階段輸入以下指令安裝。首次安裝前請閱讀下方的專案授權與資料範圍。
+下列指令安裝主分支的正式市集版本。若要測試 Linux 和速度切換功能，請使用上方的分支指令。首次安裝前請閱讀下方的專案授權與資料範圍。
 
 ```text
-/plugin marketplace add cuffuuguu/native-extern-subagent
+/plugin marketplace add cuffuuguu/cc-native-extern-subagent
 /plugin install native-extern-subagent@cuffuuguu-plugins
 /reload-plugins
 ```
@@ -94,7 +118,7 @@ Skill 沒有固定型號或預設替代模型。新型號須先由外掛支援�
 
 ### 在桌面和手機上確認子代理
 
-在 Windows 的 Claude Desktop → Code 開本機會話，輸入 `/native-extern-subagent status` 查看註冊類型、型號和簡稱。即使目前沒有執行中的代理，仍可啟動新任務。更新前的會話可先執行 `/reload-plugins`。
+在 Windows 的 Claude Desktop → Code 或 Linux 的 Claude Code 終端開啟本機會話，輸入 `/native-extern-subagent status` 查看註冊類型、型號和簡稱。即使目前沒有執行中的代理，仍可啟動新任務。更新前的會話可先執行 `/reload-plugins`。
 
 手機透過 [Remote Control](https://code.claude.com/docs/en/remote-control) 開啟同一個會話。可先在電腦的該會話輸入 `/rc` 並依提示連線，讓電腦保持喚醒。另開的雲端會話不會自動繼承本機外掛、Codex 和 agy。[Claude Code 的執行環境說明](https://code.claude.com/docs/en/plugins/mods/overview#where-mods-run)
 
@@ -131,14 +155,14 @@ native-extern-subagent:gemini-helium 計算 23×31，只回 G=數字。
 
 外掛只交給外部工具該子代理的任務和指向它的補充，結果回到 Claude。Claude 撰寫的交辦文字本身也可能包含專案內容，請勿交辦機密資料。
 
-- GPT 由已登入 ChatGPT 的 Codex 桌面版隨附程式處理。每個新代理獨立建立工作階段，續跑沿用同一條連線。工具摘要以外的原始命令輸出不由外掛直接轉發，模型的公開回覆仍可能引用內容。
+- GPT 由已登入 ChatGPT 的 Windows Codex 桌面版隨附程式或 Linux Codex CLI 處理。每個新代理獨立建立工作階段，續跑沿用同一條連線。工具摘要以外的原始命令輸出不由外掛直接轉發，模型的公開回覆仍可能引用內容。
 - Gemini 使用原版 [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) 和 Google 登入。外掛將目前目錄傳給官方 CLI 及 ACP 會話，請求終端沙箱。目錄與沙箱不保證所有檔案都完全隔離，專案設定及 hooks 也可能影響執行。Claude 不逐項審查 agy 的工具。面板顯示工具類別和進度，沒有完整的指令輸出或原生差異卡。其他 Google 代管的非 Gemini 模型仍使用空白暫存目錄。
 
 ### 本機安裝與驗證
 
-在 Windows 安裝 Node.js，確認 Claude 的 PATH 能找到 `node.exe`。使用哪家服務就先在該服務的官方工具登入。Codex 需要 Windows 版桌面程式及已啟用的沙箱，Google 需要 `%LOCALAPPDATA%/agy/bin/agy.exe`。更新後另開本機 Code 對話，必要時重新啟動 Claude。不要同時啟用不同市集的同名外掛。
+Windows 使用者請安裝 Node.js，確認 Claude 的 PATH 能找到 `node.exe`。使用哪家服務就先在該服務的官方工具登入。Codex 需要 Windows 版桌面程式及已啟用的沙箱，Google 需要 `%LOCALAPPDATA%/agy/bin/agy.exe`。更新後另開本機 Code 對話，必要時重新啟動 Claude。不要同時啟用不同市集的同名外掛。
 
-在包含 .claude-plugin/marketplace.json 的根目錄執行 `node --test native-agents.test.mjs`。明確設置環境變數 `NATIVE_AGENT_LIVE=1` 才會另跑兩次真實模型請求，使用各家訂閱額度。此測試模擬 Claude 的事件，不包含桌面端權限或視覺驗證。
+在包含 .claude-plugin/marketplace.json 的根目錄執行 `node --test native-agents.test.mjs linux-transport.test.mjs`。明確設置環境變數 `NATIVE_AGENT_LIVE=1` 才會另跑兩次真實模型請求，使用各家訂閱額度。此測試模擬 Claude 的事件，不包含桌面端權限或視覺驗證。
 
 可在空白暫存工作區用 `node test-codex-review.mjs --live` 驗證讀寫與插話。加上 `--review` 改為測試單一輸出文字命令的額外權限審核。兩種測試各使用一次真實 Codex 回合。
 

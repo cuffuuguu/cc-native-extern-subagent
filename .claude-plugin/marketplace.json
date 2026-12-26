@@ -1,7 +1,7 @@
 {
   "name": "cuffuuguu-plugins",
   "owner": { "name": "cuffuuguu" },
-  "description": "Community plugins for Claude Code on Windows.",
+  "description": "Community plugins for Claude Code on Windows and Linux.",
   "plugins": [
     {
       "name": "native-extern-subagent",

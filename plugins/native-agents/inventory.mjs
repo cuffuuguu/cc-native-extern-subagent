@@ -1,7 +1,8 @@
 import {readFileSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {homedir,tmpdir} from 'node:os'
-import {join,resolve} from 'node:path'
+import {runtimeEnv,agyBinary} from './runtime.mjs'
+import {isAbsolute,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {modelSpec} from './acp-session.mjs'
 
@@ -20,17 +21,27 @@ function unique(entries){
     return true
   })
 }
+export function speedOptions(m){
+  const tiers=m.service_tiers??m.serviceTiers??[]
+  const ids=Array.isArray(tiers)?tiers.map(t=>t?.id).filter(Boolean):[]
+  const extra=m.additional_speed_tiers??m.additionalSpeedTiers
+  if(!ids.length&&Array.isArray(extra))ids.push(...extra)
+  return [...(ids.includes('priority')?['priority']:ids.includes('fast')?['fast']:[]),
+    ...(ids.includes('ultrafast')?['ultrafast']:[])]
+}
 export function codexRows(models){
   return unique(models.filter(m=>m.visibility==='list'&&!m.hidden&&
     typeof m.slug==='string'&&/^[a-z0-9][a-z0-9._-]{0,70}$/.test(m.slug))
     .sort((a,b)=>a.priority-b.priority).map(m=>{
       const id=m.slug
       const label=String(m.display_name||id).replace(/^gpt-([\d.]+)[ -]/i,'GPT-$1 ').replace(/[^a-zA-Z0-9. ()_-]/g,'').slice(0,68)
-      return {name:stable.get(id)||'codex-'+slug(id),id,label:label||id}
+      const speeds=speedOptions(m)
+      return {name:stable.get(id)||'codex-'+slug(id),id,label:label||id,...(speeds.length?{speeds}:{})}
     }))
 }
 export function readCodex(){
-  const file=join(homedir(),'.codex','models_cache.json')
+  const dir=isAbsolute(process.env.CODEX_HOME||'')?process.env.CODEX_HOME:join(homedir(),'.codex')
+  const file=join(dir,'models_cache.json')
   return codexRows(JSON.parse(readFileSync(file,'utf8')).models)
 }
 export function agyRows(output){
@@ -50,8 +61,8 @@ export function agyRows(output){
   })))
 }
 function readAgy(){
-  const exe=join(homedir(),'AppData','Local','agy','bin','agy.exe')
-  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|WINDIR|TEMP|TMP|USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|USERNAME|USERDOMAIN|LOCALAPPDATA|APPDATA|PROGRAMDATA|PROGRAMFILES|SYSTEMDRIVE|LANG)$/i.test(key)))
+  const env=runtimeEnv('agy')
+  const exe=agyBinary(env)
   return agyRows(execFileSync(exe,['models'],{cwd:tmpdir(),env,encoding:'utf8',windowsHide:true,timeout:12000,stdio:['ignore','pipe','ignore']}))
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

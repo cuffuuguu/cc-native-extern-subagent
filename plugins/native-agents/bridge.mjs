@@ -1,17 +1,20 @@
 import {spawn,execFileSync} from 'node:child_process'
 import {createInterface} from 'node:readline'
-import {existsSync,mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {threadOptions,assertPolicy,disableServers,checkInventory,progressTracker} from './codex-policy.mjs'
 
 import {readCodex} from './inventory.mjs'
+import {runtimeEnv,codexBinary,verifySandbox} from './runtime.mjs'
+import {speedFields} from './speed.mjs'
 const model=process.argv[2]
 if(process.argv[3]!=='child'||!readCodex().some(m=>m.id===model))throw Error('Expected a visible Codex subagent')
 const cwd=process.cwd()
 const scratch=mkdtempSync(join(tmpdir(),'native-extern-subagent-'))
-const allowed=/^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|WINDIR|TEMP|TMP|USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|USERNAME|USERDOMAIN|LOCALAPPDATA|APPDATA|PROGRAMDATA|PROGRAMFILES(\(X86\))?|SYSTEMDRIVE|LANG|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i
-const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>allowed.test(k)))
+const env=runtimeEnv('codex')
+const opts={cwd:scratch,env,encoding:'utf8',timeout:18000,windowsHide:true,stdio:['ignore','pipe','pipe']}
+let file
 const emit=data=>process.stdout.write(JSON.stringify(data)+'\n')
 let child,thread,turn,requestId=0,progress,active=false,shuttingDown=false,timer
 const pending=new Map(),streamed=new Set()
@@ -96,11 +99,7 @@ function handle(msg){
   }
 }
 async function start(){
-  const shell=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
-  const opts={cwd:scratch,env,encoding:'utf8',timeout:18000,windowsHide:true,stdio:['ignore','pipe','pipe']}
-  const root=execFileSync(shell,['-NoProfile','-NonInteractive','-Command','(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation'],opts).trim()
-  const file=join(root,'app','resources','codex.exe')
-  if(!root || !existsSync(file))throw Error('找不到 Codex 桌面版。')
+  file=codexBinary(opts)
   const flags=['sleep_tool','apps','computer_use','hooks','plugins','multi_agent','multi_agent_v2','memories','image_generation','view_image'].flatMap(k=>['--disable',k])
   const mcp=['-c','mcp_servers={}']
   const list=JSON.parse(execFileSync(file,[...flags,...mcp,'mcp','list','--json'],{...opts,cwd}))
@@ -114,12 +113,11 @@ async function start(){
   createInterface({input:child.stdout}).on('line',line=>{
     try{handle(JSON.parse(line))}catch(e){fail(e instanceof SyntaxError?'無法解析 Codex 回應。':e.message)}
   })
-  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.11.0'},capabilities:{experimentalApi:true}})
+  await call('initialize',{clientInfo:{name:'native_extern_subagent',title:'Native Extern Subagent for Claude Code',version:'0.12.0-beta.1'},capabilities:{experimentalApi:true}})
   send({method:'initialized'})
   const {account}=await call('account/read',{refreshToken:false})
-  if(account?.type!=='chatgpt')throw Error('請先透過 Codex 桌面版登入 ChatGPT。本外掛不使用 API 金鑰。')
-  const sandbox=await call('windowsSandbox/readiness',{})
-  if(sandbox.status!=='ready')throw Error('Windows Codex 沙箱未就緒，請在 Codex 完成設定。')
+  if(account?.type!=='chatgpt')throw Error('請先用 ChatGPT 登入 Codex。本外掛不使用 API 金鑰。')
+  await verifySandbox(call,file,opts)
   const params=threadOptions(cwd,model)
   params.useSearchMcp=false
   params.config.mcp_servers=Object.fromEntries(list.map(s=>[s.name,{enabled:false}]))
@@ -153,13 +151,16 @@ async function receive(m){
   if(!resume)await start()
   else{
     const {account}=await call('account/read',{refreshToken:false})
-    if(account?.type!=='chatgpt'||(await call('windowsSandbox/readiness',{})).status!=='ready')
-      throw Error('Codex 登入或沙箱未就緒。')
+    if(account?.type!=='chatgpt')throw Error('Codex 未登入 ChatGPT。')
+    await verifySandbox(call,file,opts)
     checkInventory(await call('mcpServerStatus/list',{threadId:thread}))
   }
   if(shuttingDown)return
-  emit({kind:'activity',text:model+' · '+(resume?'沿用原 Codex 對話':'Codex 工作區沙箱')+' · OpenAI Auto-review 已啟用'})
-  const started=await call('turn/start',{threadId:thread,approvalPolicy:'on-request',approvalsReviewer:'auto_review',
+  const tier=await speedFields(m.speed,readCodex().find(entry=>entry.id===model),call)
+  if(shuttingDown)return
+  const requested={fast:'Fast',ultrafast:'Ultrafast',default:'Standard'}[m.speed]
+  emit({kind:'activity',text:model+(requested?' · 已請求 '+requested:'')+' · '+(resume?'沿用原 Codex 對話':'Codex 工作區沙箱')+' · OpenAI Auto-review 已啟用'})
+  const started=await call('turn/start',{threadId:thread,...tier,approvalPolicy:'on-request',approvalsReviewer:'auto_review',
     ...(model==='gpt-6-luna'?{effort:'low'}:{}),input:[{type:'text',text:m.text}]})
   if(turn&&turn!==started.turn.id)throw Error('Codex 啟動的回合不符。')
   turn=started.turn.id

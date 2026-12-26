@@ -2,20 +2,54 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows · Experimental · v0.11.0 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.12.0-beta.1 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 This repository is a community Claude Code plugin marketplace. It is independent of Anthropic, OpenAI and Google.
 
+## Linux preview
+
+This branch targets the Claude Code CLI inside Linux, including a Linux terminal in WSL 2. A WSL session opened from the Windows Claude Desktop Code tab [does not load plugins](https://code.claude.com/docs/en/plugins/mods/overview#where-mods-run). Use the Linux editions of the tools. This branch does not read your Windows login or require a Windows desktop app on Linux.
+
+Install Git, Node.js (tested with v24), [Claude Code](https://code.claude.com/docs/en/setup) and the CLI for each provider you want. Use a trusted PATH that includes `node`, `codex` and/or `agy`. Absolute Linux PATH entries and `~/.local/bin` are searched for providers. Relative paths and WSL drive paths like `/mnt/c/` are excluded from that search.
+
+- **Codex** — [sign in with ChatGPT](https://learn.chatgpt.com/docs/auth) using `codex login`. Start Codex once to populate its model catalog. The plugin looks for `models_cache.json` in an absolute `CODEX_HOME` or `~/.codex`. Check `codex sandbox -- /usr/bin/true` in Linux. Install your distribution's `bubblewrap` package as recommended in the [sandbox guide](https://learn.chatgpt.com/docs/sandboxing). If the preflight fails, the agent stops.
+- **Gemini** — install the [official Linux Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) on a supported glibc distribution. Run `agy login` and `agy models`. Workspace access still requires a separate grant and the agy terminal sandbox. Auto depends on the OS and account.
+- **Windows** — the Windows desktop Codex executable and its Windows sandbox checks remain in use.
+
+Try this branch in a separate terminal session before installing anything from a marketplace. Do not enable two copies of the plugin in one session.
+
+```bash
+git clone --branch feature/linux-support --single-branch https://github.com/cuffuuguu/cc-native-extern-subagent.git
+cd cc-native-extern-subagent
+claude --plugin-dir "$PWD/plugins/native-agents"
+```
+
+**Validation scope.** Tested the Linux CLI and sandbox startup in Ubuntu 24.04 on WSL 2, with Claude Code 2.1.358, Codex 0.180.0, agy 1.6.4 and Node 24. The Linux tests use simulated provider responses to verify the wire protocol. No signed-in Linux inference or accelerated billing was tested.
+
+## Codex speed
+
+Use these commands in the local Claude Code session. The setting applies to the next Codex task or resumed turn in this session. Running turns, Gemini, Claude, reasoning effort and global settings are unchanged.
+
+| Command | Effect |
+| --- | --- |
+| `/codex-speed` | Show the selection and models that advertise Fast and Ultrafast. |
+| `/codex-speed fast` | Request Fast for subsequent Codex turns. |
+| `/codex-speed ultrafast` | Request Ultrafast when supported. |
+| `/codex-speed default` | Explicitly request standard speed. |
+| `/codex-speed inherit` | Use the Codex thread default again. This is the initial setting. |
+
+Accelerated modes may consume more of your plan. They are separate from reasoning effort, including Ultra. The plugin uses the [App Server per-turn tier](https://learn.chatgpt.com/docs/app-server) and checks the model catalog and managed requirements. An unsupported choice can block the requested task. Switch to `default` or `inherit` and try a supported task. Refresh stale metadata with `/native-extern-subagent refresh` after updating the catalog in Codex. A tier request does not guarantee a particular latency, availability or cost.
+
 ## Before installing
 
-**In 0.11.0, Gemini can run commands and change files in the current project.** Codex and Gemini require separate project consent. Each uses its own official runtime and permission rules. Only delegate in trusted projects that you may share with the selected provider. Read [Permissions and data](#permissions-and-data) and [Provider terms and account risk](#provider-terms-and-account-risk) before use.
+**Gemini can run commands and change files in the current project.** Codex and Gemini require separate project consent. Each uses its own official runtime and permission rules. Only delegate in trusted projects that you may share with the selected provider. Read [Permissions and data](#permissions-and-data) and [Provider terms and account risk](#provider-terms-and-account-risk) before use.
 
-You need a local Windows session in Claude Code with [Mods](https://code.claude.com/docs/en/plugins/mods/overview) enabled, Git, and Node.js on the PATH visible to Claude. Tested with Claude Code 2.1.358 and Node.js 24. Set up the providers you want to use.
+You need a local session in Claude Code with [Mods](https://code.claude.com/docs/en/plugins/mods/overview) enabled, Git, and Node.js on the PATH visible to Claude. Tested with Claude Code 2.1.358 and Node.js 24. Set up the providers you want to use.
 
 | Provider | Setup |
 | --- | --- |
-| OpenAI Codex | Install the Windows Codex desktop app. [Sign in with ChatGPT](https://learn.chatgpt.com/docs/auth) in Codex and complete Windows sandbox setup. This plugin starts the bundled Codex executable. A standalone CLI alone is insufficient. |
-| Google Antigravity | Install the [official agy CLI](https://antigravity.google/docs/ide/extensions/acp/) in its default Windows location. Run `agy login` with Google, then check `agy login --status` and `agy models`. The separate Gemini CLI is not used. |
+| OpenAI Codex | On Windows, install the Codex desktop app. [Sign in with ChatGPT](https://learn.chatgpt.com/docs/auth) in Codex and complete Windows sandbox setup. This plugin starts the bundled Codex executable. On Linux, use the native Codex CLI instead. |
+| Google Antigravity | Install the [official agy CLI](https://antigravity.google/docs/ide/extensions/acp/) in its default Windows location or on your Linux PATH. Run `agy login` with Google, then check `agy login --status` and `agy models`. The separate Gemini CLI is not used. |
 
 Claude sign-in does not sign you into either provider. Only set up the provider you use. No API key is required. An expired login must be renewed in the official client. A listed model may still be unavailable due to plan, region, permissions or quota. Each service can count its own usage, including Claude for coordination and summaries.
 
@@ -31,12 +65,12 @@ Claude sign-in does not sign you into either provider. Only set up the provider 
 
 These messages describe runtime or review status. They do not by themselves indicate an account penalty. Read [Claude's permission modes](https://code.claude.com/docs/en/permission-modes) and the account risks below.
 
-## Install in Claude Code
+## Stable marketplace installation (main branch)
 
-Run each line separately in a local Claude Code session. Disable any other installation of this plugin first.
+The following installs the stable release from main. For Linux and the new speed selector, use the branch instructions above. Run each line separately in a local Claude Code session. Disable any other installation of this plugin first.
 
 ```text
-/plugin marketplace add cuffuuguu/native-extern-subagent
+/plugin marketplace add cuffuuguu/cc-native-extern-subagent
 /plugin install native-extern-subagent@cuffuuguu-plugins
 /reload-plugins
 /all-agents
@@ -74,7 +108,7 @@ Ask native-extern-subagent:gpt-luna to compute 19 × 27. No tools, files or furt
 For a Gemini workspace check, use a disposable folder with a sample file you created and no confidential data. If Helium is listed, try the following.
 
 ```text
-Ask native-extern-subagent:gemini-helium to run Get-Content -LiteralPath ./sample.txt and change only the word DRAFT to READY in that file. Report what changed. No network or other files.
+Ask native-extern-subagent:gemini-helium to read ./sample.txt and change only the word DRAFT to READY in that file. Report what changed. No network or other files.
 ```
 
 During a task, send a follow-up to the same agent ID. After completion, the plugin keeps the original connection available in the same host session. A new agent gets a separate context. Reloading, closing the host session or releasing idle connections ends that continuity.
@@ -115,10 +149,10 @@ Terms and product behavior can change. Check the current rules for your account,
 From the repository root, run the offline checks with Node.js and the Claude Code CLI.
 
 ```powershell
-node --test native-agents.test.mjs
+node --test native-agents.test.mjs linux-transport.test.mjs
 claude plugin test plugins/native-agents
 claude plugin validate plugins/native-agents
 claude plugin validate .claude-plugin/marketplace.json
 ```
 
-The [detailed guide](plugins/native-agents/README.md) explains opt-in live tests. They use real subscription quota. The Windows-only paths, model catalogs and supported host events may change between releases.
+The [detailed guide](plugins/native-agents/README.md) explains opt-in live tests. They use real subscription quota. The platform-specific paths, model catalogs and supported host events may change between releases.

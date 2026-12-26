@@ -2,7 +2,8 @@ import {spawn,spawnSync} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {existsSync,mkdtempSync,rmSync} from 'node:fs'
 import {isAbsolute,join,relative} from 'node:path'
-import {homedir,tmpdir} from 'node:os'
+import {runtimeEnv,agyBinary} from './runtime.mjs'
+import {tmpdir} from 'node:os'
 import {GeminiSession,modelSpec} from './acp-session.mjs'
 
 const model=process.argv[2]
@@ -18,12 +19,12 @@ if(project){
     !workspace||!isAbsolute(workspace)||relative(process.cwd(),workspace)!=='')
     throw Error('Gemini 專案參數或工作目錄不符。')
 }else if(process.argv.length!==4)throw Error('此 Google 模型只允許在暫存目錄工作。')
-const exe=join(homedir(),'AppData','Local','agy','bin','agy.exe')
-const allowed=/^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|WINDIR|TEMP|TMP|USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|USERNAME|USERDOMAIN|LOCALAPPDATA|APPDATA|PROGRAMDATA|PROGRAMFILES(\(X86\))?|SYSTEMDRIVE|LANG|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i
-const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>allowed.test(key)))
+const env=runtimeEnv('agy')
+let exe
 const check={cwd:tmpdir(),env,encoding:'utf8',timeout:18000,windowsHide:true,stdio:['ignore','pipe','pipe']}
 const emit=m=>process.stdout.write(JSON.stringify(m)+'\n')
 function account(){
+  exe=agyBinary(env)
   if(!existsSync(exe))throw Error('找不到 Google Antigravity CLI。請確認 agy 已安裝。')
   const {status,stdout,stderr}=spawnSync(exe,['login','--status'],check)
   if(status!==0||!/Google OAuth/i.test((stdout||'')+(stderr||'')))throw Error('請先用 Google 帳號登入 agy，不使用 API 金鑰。')

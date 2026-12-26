@@ -1,7 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {register} from './plugins/native-agents/hooks/register.js'
-import {codexRows,agyRows} from './plugins/native-agents/inventory.mjs'
+import {codexRows,agyRows,speedOptions} from './plugins/native-agents/inventory.mjs'
+import {speedFields} from './plugins/native-agents/speed.mjs'
+import {runtimeEnv,linuxBinary,verifySandbox} from './plugins/native-agents/runtime.mjs'
 import {threadOptions,assertPolicy,checkInventory,disableServers,progressTracker} from './plugins/native-agents/codex-policy.mjs'
 import {GeminiSession} from './plugins/native-agents/acp-session.mjs'
 import {spawn} from 'node:child_process'
@@ -84,6 +86,71 @@ function fixture(real=false){
   return {hooks,agents,opened,closed,sent,queue,run,start,collect,step,questions,choices,engine,rows,procs,store:$.store,testProject}
 }
 const luna='native-extern-subagent:gpt-luna',helium='native-extern-subagent:gemini-helium'
+test('Speed is an opt-in Codex-only per-turn choice. Active turns and agy keep their settings',async()=>{
+  const f=fixture()
+  f.engine.inventory.codex=codexRows([
+    {slug:'gpt-6-luna',visibility:'list',service_tiers:[{id:'priority'}]},
+    {slug:'gpt-6.3-astra',visibility:'list',service_tiers:[{id:'priority'},{id:'ultrafast'}]}
+  ])
+  const choose=async(args,kind='composer')=>(await f.run('codex-speed',{args,origin:{kind}})).text
+  assert.match(await choose(''),/沿用 Codex/)
+  await choose('fast','coordinator')
+  assert.match(await choose('status'),/沿用 Codex/)
+  const active=await f.start('a',luna,'before')
+  assert.match(await choose('FAST'),/^Codex 速度 · Fast/)
+  f.queue.set(1,[{kind:'text',text:'ok'},{kind:'done'}])
+  await f.collect(active)
+  assert.equal(f.sent[0].speed,undefined)
+  await f.run('turn.complete',active)
+  f.engine.mode='auto'
+  const resume={...active,turnId:'next',text:'after'}
+  await f.run('turn.start',resume)
+  f.queue.set(1,[{kind:'text',text:'ok'},{kind:'done'}])
+  await f.collect(resume)
+  assert.equal(f.sent.at(-1).speed,'fast')
+  assert.equal(f.sent.at(-1).kind,'resume')
+  await f.run('turn.complete',resume)
+  assert.match(await choose('Ultra Fast'),/^Codex 速度 · Ultrafast/)
+  const blocked=await f.run('agent.spawn',{subagentType:luna},()=>assert.fail('unsupported dispatch'))
+  assert.match(blocked.deny,/Ultrafast/)
+  const g=await f.start('b',helium,'google')
+  f.queue.set(2,[{kind:'ready'},{kind:'text',text:'ok'},{kind:'done'}])
+  await f.collect(g)
+  assert.equal(f.sent.at(-1).speed,undefined)
+  assert.equal(f.opened[1][0],process.platform==='win32'?'node.exe':'node')
+  assert.match(await choose('default'),/^Codex 速度 · Standard/)
+  assert.match(await choose('inherit'),/^Codex 速度 · 沿用/)
+  assert.match(await choose('ultra'),/請使用/)
+})
+test('Speed fields use server tier IDs without changing effort or overriding administrative restrictions',async()=>{
+  const model={speeds:speedOptions({service_tiers:[{id:'priority'},{id:'ultrafast'}]})}
+  assert.deepEqual(speedOptions({additional_speed_tiers:['fast','ultrafast','unsupported']}),['fast','ultrafast'])
+  const open=async(method)=>{assert.equal(method,'configRequirements/read');return {requirements:null}}
+  assert.deepEqual(await speedFields(undefined,model),{})
+  assert.deepEqual(await speedFields('default',model),{serviceTierForTurn:'default'})
+  assert.deepEqual(await speedFields('fast',model,open),{serviceTierForTurn:'priority'})
+  assert.deepEqual(await speedFields('ultrafast',model,open),{serviceTierForTurn:'ultrafast'})
+  const policy=async()=>({requirements:{featureRequirements:{ultrafast_mode:false}},supportsIndependentSpeedModes:true})
+  await assert.rejects(speedFields('ultrafast',model,policy))
+  await assert.rejects(speedFields('ultrafast',model,async()=>({requirements:{featureRequirements:{fast_mode:false}}})))
+  await assert.rejects(speedFields('fast',{},open))
+  await assert.rejects(speedFields('ultra',model,open))
+})
+test('Linux native launch path excludes relative paths, Windows shims and API-key environment variables',()=>{
+  const env=runtimeEnv('agy','linux',{PATH:'.:/usr/bin::/mnt/e/tools:local',DBUS_SESSION_BUS_ADDRESS:'local',GOOGLE_API_KEY:'dummy',OPENAI_API_KEY:'dummy',NODE_OPTIONS:'unwanted',CODEX_HOME:'/different'})
+  assert.equal(env.DBUS_SESSION_BUS_ADDRESS,'local')
+  for(const key of ['OPENAI_API_KEY','GOOGLE_API_KEY','NODE_OPTIONS','CODEX_HOME'])assert.ok(!(key in env))
+  assert.ok(!env.PATH.split(':').some(d=>!d.startsWith('/')||d.startsWith('/mnt/e/')))
+  assert.throws(()=>linuxBinary('codex',{PATH:'relative:.'}))
+  assert.throws(()=>runtimeEnv('codex','unsupported'))
+})
+test('Sandbox checks use the right OS and fail closed',async()=>{
+  const no=()=>assert.fail('wrong platform')
+  await verifySandbox(async method=>{assert.equal(method,'windowsSandbox/readiness');return {status:'ready'}},'codex',{},'win32',no)
+  await assert.rejects(verifySandbox(async()=>({status:'notConfigured'}),'codex',{},'win32',no))
+  await verifySandbox(no,'codex',{},'linux',(file,args)=>assert.deepEqual(args,['sandbox','--','/usr/bin/true']))
+  await assert.rejects(verifySandbox(no,'codex',{},'linux',()=>{throw Error('sandbox unavailable')}))
+})
 test('Catalog derives provider-qualified routes, keeps levels together and excludes internal entries',async()=>{
   const f=fixture()
   f.engine.inventory.codex=codexRows([{slug:'gpt-7-example',visibility:'list'},{slug:'hidden',visibility:'hide'}])
@@ -265,7 +332,9 @@ test('Live background Luna reads engine mode, writes a test marker and accepts a
   const agentId='background000001'
   f.rows.push({id:agentId,type:luna})
   const key=randomUUID().slice(0,8)
-  const e={agentId,turnId:'live',index:0,text:'Remember this session tag '+key+'. In this empty test folder, run the single PowerShell command Set-Content -LiteralPath ./marker.txt -Value START. Then as a separate command run Start-Sleep -Seconds 4 to allow steering. Finally overwrite marker.txt with END unless interrupted. Report your status. Do not access other files, use the network or delegate.'}
+  const setup=process.platform==='linux'?'printf START > ./marker.txt':'Set-Content -LiteralPath ./marker.txt -Value START'
+  const wait=process.platform==='linux'?'sleep 4':'Start-Sleep -Seconds 4'
+  const e={agentId,turnId:'live',index:0,text:'Remember this session tag '+key+'. In this empty test folder, run the single shell command "'+setup+'". Then as a separate command run "'+wait+'" to allow steering. Finally overwrite marker.txt with END unless interrupted. Report your status. Do not access other files, use the network or delegate.'}
   await f.run('turn.start',e)
   const out=[]
   let steered=false
@@ -307,7 +376,8 @@ test('Live Helium uses the actual project cwd, executes, edits, steers and resum
   const seed=join(f.testProject,'seed.txt'),receipt=join(f.testProject,'command.txt'),target=join(f.testProject,'result.txt')
   writeFileSync(seed,marker)
   writeFileSync(target,'OLD\n')
-  const task='Disposable project integration test. Remember session tag '+secret+'. Use only the three named files in this project. First run this exact single PowerShell command: Copy-Item -LiteralPath ./seed.txt -Destination ./command.txt . Next read command.txt. Then use the file editing tool to replace OLD in result.txt with the token from command.txt followed by -ORIGINAL. Report the content. No other files, network, delegation, installations or deletes. Stop if permission denied.'
+  const copy=process.platform==='linux'?'cp ./seed.txt ./command.txt':'Copy-Item -LiteralPath ./seed.txt -Destination ./command.txt'
+  const task='Disposable project integration test. Remember session tag '+secret+'. Use only the three named files in this project. First run the single shell command "'+copy+'". Next read command.txt. Then use the file editing tool to replace OLD in result.txt with the token from command.txt followed by -ORIGINAL. Report the content. No other files, network, delegation, installations or deletes. Stop if permission denied.'
   const e=await f.start('gemini00aa12',helium,task)
   const parts=[]
   let steered=false
