@@ -6,7 +6,7 @@
     {
       "name": "native-extern-subagent",
       "source": "./plugins/native-agents",
-      "description": "Use Codex and Antigravity subagents on Windows and Linux with per-agent reasoning effort, in-task progress, steering, session continuity and Codex speed controls."
+      "description": "Use Codex and Antigravity subagents on Windows and Linux with per-agent reasoning effort, in-task progress, steering, automatic worker cleanup, transcript-based resume and Codex speed controls."
     }
   ]
 }

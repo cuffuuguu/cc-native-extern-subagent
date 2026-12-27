@@ -23,7 +23,7 @@ function fixture(real=false,stream=false){
     agy:agyRows('gemini-4-neon-low\tGemini Neon (Low)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-helium-medium\tGemini Helium (Medium)\ngemini-helium-high\tGemini Helium (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)')
   }}
   const testProject=real?mkdtempSync(join(tmpdir(),'agy-workspace-')):root
-  const $={plugin:{root},tool:stream?{register:async spec=>({tool:'mcp__native-extern-subagent__'+spec.name})}:undefined,store:new Map(),session:{cwd:async()=>engine.cwd||testProject,version:async()=>({version:engine.version||'2.1.358'}),
+  const $={plugin:{root},tool:stream?{register:async spec=>({tool:'mcp__native-extern-subagent__'+spec.name})}:undefined,store:new Map(),session:{messages:async ({agentId})=>agentId?(engine.history??[{role:'user',text:'Earlier task'},{role:'assistant',text:'Previous answer'}]):[],cwd:async()=>engine.cwd||testProject,version:async()=>({version:engine.version||'2.1.358'}),
     append:async m=>engine.denyNotices?{deny:'unavailable'}:notices.push(m),usage:async()=>({context:{breakdown:{agents:engine.custom||[]}}})},agent:{register:async a=>agents.push(a),list:async()=>rows},
     state:{get:async ref=>{
       assert.deepEqual(ref,{plugin:'engine',key:'mode'})
@@ -63,7 +63,7 @@ function fixture(real=false,stream=false){
         const m=(queue.get(token)??queue.get(opened[token-1][2]))?.shift()
         return m?{stream:'stdout',text:JSON.stringify(m)+'\n'}:{exit:{code:1}}
       },
-      async close({token}){closed.push(token);procs.get(token)?.p.stdin.end()}
+      async close({token}){closed.push(token);if(engine.holdClose)await engine.holdClose(token);procs.get(token)?.p.stdin.end()}
     }}
   register((event,...args)=>{hooks[event==='tool.call'&&args[0]?.tool===progressTool?'progress.call':args[0]?.command||args[0]?.component||event]=args.at(-1)})
   let ready
@@ -359,16 +359,16 @@ test('Speed is an opt-in Codex-only per-turn choice. Active turns and agy keep t
   f.engine.mode='auto'
   const resume={...active,turnId:'next',text:'after'}
   await f.run('turn.start',resume)
-  f.queue.set(1,[{kind:'text',text:'ok'},{kind:'done'}])
+  f.queue.set(2,[{kind:'text',text:'ok'},{kind:'done'}])
   await f.collect(resume)
   assert.equal(f.sent.at(-1).speed,'fast')
-  assert.equal(f.sent.at(-1).kind,'resume')
+  assert.equal(f.sent.at(-1).kind,'prompt')
   await f.run('turn.complete',resume)
   assert.match(await choose('Ultra Fast'),/^Codex 速度 · Ultrafast/)
   const blocked=await f.run('agent.spawn',{subagentType:luna},()=>assert.fail('unsupported dispatch'))
   assert.match(blocked.deny,/Ultrafast/)
   const g=await f.start('b',helium,'google')
-  f.queue.set(2,[{kind:'ready'},{kind:'text',text:'ok'},{kind:'done'}])
+  f.queue.set(3,[{kind:'ready'},{kind:'text',text:'ok'},{kind:'done'}])
   await f.collect(g)
   assert.equal(f.sent.at(-1).speed,undefined)
   assert.equal(f.opened[1][0],process.platform==='win32'?'node.exe':'node')
@@ -459,19 +459,20 @@ for(const type of [luna,helium]){
     await f.run('turn.complete',e)
     const late=await f.run('session.receive',{origin:{kind:'coordinator'},agentId,text:'The coordinator sent a message while you were working:\n'+outgoing.text})
     assert.ok(late.consumed)
-    assert.equal(f.closed.length,0)
+    assert.equal(f.closed.length,1)
     await f.run('agent.spawn',{resume:{agentId},subagentType:'general-purpose',prompt:'two'},()=>({agentId}))
     const follow={...e,turnId:'second',text:'two'}
-    f.queue.set(1,[{kind:'ready'},{kind:'text',text:'continued'},{kind:'done'}])
+    f.queue.set(2,[{kind:'ready'},{kind:'text',text:'continued'},{kind:'done'}])
     await f.run('turn.start',follow)
     const out=await f.collect(follow)
     assert.ok(out[0].text.includes(modelName))
     assert.equal(handback(out),'continued')
-    assert.equal(f.opened.length,1)
-    assert.deepEqual(f.sent.map(x=>x.kind),['prompt','steer','resume'])
+    assert.equal(f.opened.length,2)
+    assert.deepEqual(f.sent.map(x=>x.kind),['prompt','steer','prompt'])
+    assert.match(f.sent.at(-1).text,/Previous answer/)
     await f.run('turn.complete',follow)
     await f.run('session.end')
-    assert.deepEqual(f.closed,[1])
+    assert.deepEqual(f.closed,[1,2])
   })
   test(type+' handles an immediate receive exactly once and refuses to switch identity after transport loss',async()=>{
     const f=fixture(),e=await f.start('abc123',type,'one')
@@ -488,6 +489,7 @@ for(const type of [luna,helium]){
     for await(const _ of stream){}
     await f.run('turn.complete',e)
     const follow={...e,turnId:'two',text:'continue'}
+    f.engine.history=[{role:'user',text:f.sent[0].text},{role:'assistant',text:'done'}]
     f.rows.push({id:e.agentId,type:'general-purpose'})
     await f.run('turn.start',follow)
     assert.match(handback(await f.collect(follow)),/已中斷/)
@@ -501,7 +503,7 @@ for(const type of [luna,helium]){
     assert.equal(reloaded.opened.length,0)
   })
 }
-test('An idle worker cannot silently change directories or accept a stale turn',async()=>{
+test('A resumed agent cannot silently change directories or accept a stale turn',async()=>{
   const f=fixture(),e=await f.start('abc123',luna,'one')
   f.engine.mode='auto'
   f.queue.set(1,[{kind:'text',text:'done'},{kind:'done'}])
@@ -522,13 +524,13 @@ test('Missing spawn mode uses the live mode, including a resumed agent with no n
   for(const [i,text] of ['first','follow-up'].entries()){
     const e={agentId:'child',turnId:'new-'+i,index:0,text}
     await f.run('turn.start',e)
-    f.queue.set(1,[{kind:'text',text:'answer '+i},{kind:'done'}])
+    f.queue.set(i+1,[{kind:'text',text:'answer '+i},{kind:'done'}])
     assert.equal(handback(await f.collect(e)),'answer '+i)
     await f.run('turn.complete',e)
   }
-  assert.deepEqual(f.sent.map(x=>x.text),['first','follow-up'])
-  assert.equal(f.opened.length,1)
-  assert.equal(f.sent[1].kind,'resume')
+  assert.match(f.sent[1].text,/follow-up$/)
+  assert.equal(f.opened.length,2)
+  assert.equal(f.sent[1].kind,'prompt')
   const status=(await f.run('native-extern-subagent')).text
   assert.match(status,/agent.spawn · 派工 缺值 · 引擎 auto/)
   assert.match(status,/續跑 · 派工 缺值 · 引擎 auto/)
@@ -548,9 +550,10 @@ test('Early start followed by late spawn receipt cannot replay the old prompt on
   await f.run('turn.complete',first)
   const second={...first,turnId:'two',text:'resume'}
   await f.run('turn.start',second)
-  f.queue.set(1,[{kind:'text',text:'received'},{kind:'done'}])
+  f.queue.set(2,[{kind:'text',text:'received'},{kind:'done'}])
   assert.equal(handback(await f.collect(second)),'received')
-  assert.deepEqual(f.sent.map(x=>x.text),['background','resume'])
+  assert.match(f.sent[1].text,/resume$/)
+  assert.doesNotMatch(f.sent[1].text,/old/)
 })
 test('Restrictions from either source win over auto and remembered authorization',async()=>{
   for(const [engine,spawn] of [['auto','plan'],['auto','dontAsk'],['plan','auto'],['dontAsk','auto'],['unexpected','auto']]){
@@ -633,20 +636,22 @@ test('Live background Luna reads engine mode, writes a test marker and accepts a
     assert.match(handback(out),/ACK-831/)
     assert.equal(readFileSync(marker(),'utf8').replace(/^\uFEFF/,'').trim(),'PINEAPPLE')
     await f.run('turn.complete',e)
+    f.engine.history=[{role:'user',text:f.sent[0].text},{role:'assistant',text:'done'}]
     f.rows[0].type='general-purpose'
     const follow={...e,turnId:'resume',text:'What session tag did I give you? Reply only with that tag. Do not use tools.'}
     await f.run('turn.start',follow)
     const result=await f.collect(follow)
     assert.ok(handback(result).includes(key),handback(result).slice(0,160))
-    assert.equal(f.sent.at(-1).kind,'resume')
+    assert.equal(f.sent.at(-1).kind,'prompt')
     await f.run('turn.complete',follow)
-    assert.equal(f.opened.length,1)
+    assert.equal(f.opened.length,2)
+    assert.deepEqual(f.closed,[1,2])
   }finally{
     if(f.procs.has(1))try{unlinkSync(marker())}catch{}
     await f.run('session.end')
   }
 })
-test('Live Helium uses the actual project cwd, executes, edits, steers and resumes in the same ACP session',
+test('Live Helium uses the actual project cwd, executes, edits, steers and resumes in the rebuilt ACP session',
   {skip:process.env.AGY_WORKSPACE_LIVE!=='1'},async()=>{
   const f=fixture(true)
   f.engine.mode='auto'
@@ -676,13 +681,15 @@ test('Live Helium uses the actual project cwd, executes, edits, steers and resum
     assert.equal(f.sent.filter(m=>m.kind==='steer').length,1)
     assert.equal(f.sent.some(m=>m.kind==='permission-result'&&m.allowed),false)
     await f.run('turn.complete',e)
+    f.engine.history=[{role:'user',text:f.sent[0].text},{role:'assistant',text:'done'}]
     f.rows.push({id:e.agentId,type:'general-purpose'})
     const resume={...e,turnId:'live-agy-resume',text:'Only return the session tag from the previous turn. No tools.'}
     await f.run('turn.start',resume)
     const final=await f.collect(resume)
     assert.ok(handback(final).includes(secret),handback(final).slice(0,120))
     await f.run('turn.complete',resume)
-    assert.equal(f.opened.length,1)
+    assert.equal(f.opened.length,2)
+    assert.deepEqual(f.closed,[1,2])
     assert.equal(f.questions.length,1)
   }finally{
     for(const file of [seed,receipt,target])try{unlinkSync(file)}catch{}
@@ -716,7 +723,7 @@ test('Live Helium Default honors agy decisions without automatically approving t
     await f.run('session.end')
   }
 })
-test('Live Gemini Helium steering and same-session continuation after host relabeling',
+test('Live Gemini Helium steering and transcript-based continuation after host relabeling',
   {skip:process.env.GEMINI_BACKGROUND_LIVE!=='1'},async()=>{
   const f=fixture(true)
   f.engine.mode='auto'
@@ -735,12 +742,13 @@ test('Live Gemini Helium steering and same-session continuation after host relab
     await f.run('turn.complete',e)
     assert.ok(sent)
     assert.ok(handback(out).includes('ACK-652'),handback(out).slice(-140))
+    f.engine.history=[{role:'user',text:f.sent[0].text},{role:'assistant',text:'done'}]
     f.rows.push({id:e.agentId,type:'general-purpose'})
     const follow={...e,turnId:'resume',text:'What was my session tag? Only reply with the tag. No tools.'}
     await f.run('turn.start',follow)
     const result=await f.collect(follow)
     assert.ok(handback(result).includes(key),handback(result).slice(0,150))
-    assert.equal(f.opened.length,1)
+    assert.equal(f.opened.length,2)
     await f.run('turn.complete',follow)
   }finally{await f.run('session.end')}
 })
@@ -1141,4 +1149,84 @@ test('ACP never opts into persistent approval, rejects unknown requests and canc
   finish(original,'cancelled')
   await prompt
   assert.equal(events.at(-1).kind,'done')
+})
+
+const events=text=>[{kind:'ready'},{kind:'text',text},{kind:'done'}]
+test('Immediate follow-up can rebuild even if the previous worker is still exiting',async()=>{
+  const f=fixture()
+  f.engine.mode='auto'
+  const e=await f.start('target',luna,'begin')
+  f.queue.set(1,events('previous'))
+  await f.collect(e)
+  let release,closing
+  const waiting=new Promise(resolve=>{closing=resolve})
+  f.engine.holdClose=()=>new Promise(resolve=>{release=resolve;closing()})
+  const finish=f.run('turn.complete',e)
+  await waiting
+  f.engine.holdClose=null
+  const q={...e,turnId:'new',text:'continue'}
+  await f.run('turn.start',q)
+  release()
+  await finish
+  f.queue.set(2,events('resumed successfully'))
+  assert.equal(handback(await f.collect(q)),'resumed successfully')
+  await f.run('turn.complete',q)
+  assert.deepEqual(f.closed,[1,2])
+})
+
+test('120 completed child turns leave no parked process or saved message body',async()=>{
+  const f=fixture()
+  f.engine.mode='auto'
+  for(let i=1;i<=120;i++){
+    const e=await f.start('id'+i,i%2===1?luna:helium,'private request '+i)
+    f.queue.set(i,events('private response '+i))
+    await f.collect(e)
+    await f.run('turn.complete',e)
+    assert.equal(f.closed.at(-1),i)
+    assert.equal(f.opened.length,f.closed.length)
+  }
+  assert.doesNotMatch(JSON.stringify([...f.store]),/private request|private response/)
+})
+for(const type of [luna,helium])test(type+' rebuild after reload uses same provider and only its own public history',async()=>{
+  const f=fixture()
+  f.engine.mode='auto'
+  const e=await f.start('only-mine',type,'request','auto','medium')
+  f.queue.set(1,events('my result'))
+  await f.collect(e)
+  await f.run('turn.complete',e)
+  await f.run('session.end')
+  assert.deepEqual(f.closed,[1])
+  const r=fixture()
+  for(const [k,v] of f.store)r.store.set(k,v)
+  r.engine.mode='auto'
+  r.rows.push({id:e.agentId,type:'general-purpose'})
+  r.engine.history=[{role:'user',text:'request'},{role:'assistant',text:'my result'},
+    {role:'user',text:'private tool data',toolResults:[{isError:false}]},
+    {role:'user',text:'meta reminder',isMeta:true},{role:'user',text:'next task'}]
+  const q={...e,text:'next task',turnId:'next'}
+  await r.run('turn.start',q)
+  r.queue.set(1,events('correct'))
+  assert.equal(handback(await r.collect(q)),'correct')
+  assert.equal(r.opened[0][2],f.opened[0][2])
+  assert.equal(r.sent[0].kind,'prompt')
+  assert.equal(r.sent[0].effort,f.sent[0].effort)
+  assert.match(r.sent[0].text,/my result/)
+  assert.doesNotMatch(r.sent[0].text,/private tool|meta reminder/)
+  assert.equal(r.sent[0].text.split('next task').length,2)
+  await r.run('turn.complete',q)
+  assert.deepEqual(r.closed,[1])
+})
+test('A completed child without Claude history never falls back or sends a new task',async()=>{
+  const f=fixture()
+  f.engine.mode='auto'
+  const e=await f.start('abc123',luna,'first')
+  f.queue.set(1,events('ready'))
+  await f.collect(e)
+  await f.run('turn.complete',e)
+  f.engine.history=[]
+  const q={...e,turnId:'after',text:'new data'}
+  await f.run('turn.start',q)
+  assert.match(handback(await f.collect(q)),/公開回報/)
+  assert.equal(f.opened.length,1)
+  assert.deepEqual(f.closed,[1])
 })

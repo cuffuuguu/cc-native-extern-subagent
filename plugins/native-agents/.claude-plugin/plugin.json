@@ -1,10 +1,10 @@
 {
   "name": "native-extern-subagent",
-  "version": "0.13.4",
+  "version": "0.13.5",
   "license": "MIT",
   "repository": "https://github.com/cuffuuguu/cc-native-extern-subagent",
   "homepage": "https://github.com/cuffuuguu/cc-native-extern-subagent",
-  "description": "Windows 和 Linux 的 Claude 原生子代理。可在子代理中查看公開進度，調整推理強度及 Codex 速度，使用 OpenAI Auto-review 或 agy 原生權限管理。",
+  "description": "Windows 和 Linux 的 Claude 原生子代理。工作完成自動釋放程序，從 Claude 原生紀錄續跑。支援進度、插話、推理強度與 Codex 速度。",
   "author": {
     "name": "cuffuuguu"
   }

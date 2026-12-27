@@ -1,4 +1,4 @@
-# Native Extern Subagent 0.13.4 · Claude 原生子代理
+# Native Extern Subagent 0.13.5 · Claude 原生子代理
 
 > [!IMPORTANT]
 > **每個新會話第一次派工給 Codex 前，請務必先設定速度。** 使用標準速度請輸入 `/codex-speed default`。未指定時會沿用 Codex 原本的設定，可能已開啟加速。
@@ -100,7 +100,7 @@ Claude 的計畫模式、禁止詢問模式或無法確認權限時，不能啟�
 
 輸入 `/all-agents` 或 `/native-extern-subagent agents` 查看本會話的子代理清單。指令合併外掛註冊表、Claude 本機的自訂代理清單與引擎提供的代理類型，不會呼叫模型。依來源分組，外部代理另列模型與簡稱。若引擎尚未提供內建清單，已核對過的引擎版本會另列內建參考值。這不保證個別模型帳號、額度或授權均可用。
 
-外掛名稱與派工前綴已改為 `native-extern-subagent`。更新後在舊會話執行 `/reload-plugins`，請重新啟動一個 `native-extern-subagent:gpt-luna` 任務。原本的插話指令 `/codex-steer` 和 `/gemini-steer` 保留。GPT 子代理可使用本機進度回條，回報階段使用 Claude 提供的 SubagentHandback。
+外掛名稱與派工前綴已改為 `native-extern-subagent`。請等工作完成後再更新或重載外掛。原本的插話指令 `/codex-steer` 和 `/gemini-steer` 保留。GPT 子代理可使用本機進度回條，回報階段使用 Claude 提供的 SubagentHandback。
 
 ### 外部子代理從哪裡來
 
@@ -116,9 +116,15 @@ Claude 的計畫模式、禁止詢問模式或無法確認權限時，不能啟�
 
 主代理以 SendMessage 指定執行中的子代理 ID 時，Claude 接受傳送後外掛就轉交插話。Codex 使用 [turn/steer](https://learn.chatgpt.com/docs/app-server)，Google 使用同一個 agy ACP session。請以面板的確認和後續工作結果核對。已開始的命令不會自動撤銷。
 
-同一個 Claude 本機會話內，正常完成的子代理保留原本的 Codex thread 或 agy session。用同一個代理 ID 續跑即可延續對話，另派同型號會建立獨立對話。續跑仍會檢查工作目錄與專案授權。新任務的標題和回覆開頭顯示外部型號及來源，原生模型欄可能仍標示 Claude。
+### 工作完成後的記憶體與續跑
 
-`/native-extern-subagent status` 列出可續跑任務。`/native-extern-subagent release` 關閉全部閒置連線，不影響執行中的代理。閒置程序會占用記憶體。重新載入外掛、會話結束或外部程序中止會失去連線。外掛在本機記錄代理 ID 對應的模型和標題，不保存提示詞或登入憑證。辨認到失去連線的任務時會停止，不能復原舊版已關閉的工作階段。
+從 0.13.5 開始，每個子代理完成後就關閉自己的外部程序。執行中的插話仍走現有連線。任務完成後，請在相同 Claude 會話用 `SendMessage` 傳訊給原代理 ID。續跑時會顯示「由 Claude 紀錄續跑」，外掛重新核對工作目錄、型號、推理強度和專案授權，再用相同模型建立新連線。另派同型號的代理會開始獨立任務。
+
+外掛只從[該代理的 Claude 紀錄](https://code.claude.com/docs/en/sub-agents#resume-a-subagent)讀取最近 128 筆，取其中一段開頭任務和最多 32 段近期公開文字，合計上限約 24,000 字元。這些內容會再次送給原供應商，會消耗輸入額度。外掛只另存代理與模型、目錄等識別資料，不在工作樹裡寫入完整對話。Claude 的紀錄仍依自己的保留政策管理。
+
+外部 thread 或 session ID、工具的內部狀態及私密推理都不會復原。內容可能不完整，請先核對工作區再繼續操作。原生紀錄缺失、身分或模型無法確認、工作目錄或授權模式不符時會停止，不改由 Claude 回答。舊版建立的任務可能缺少重建所需資料，請等手上的工作和重要續跑結束後再更新。
+
+`/native-extern-subagent status` 顯示本會話已完成的子代理數量。`/native-extern-subagent release` 保留相容性並說明自動釋放機制，不會停止執行中的工作。
 
 ### Codex 專案授權
 
@@ -182,7 +188,7 @@ native-extern-subagent:gemini-helium 計算 23×31，只回 G=數字。
 
 外掛只交給外部工具該子代理的任務和指向它的補充，結果回到 Claude。Claude 撰寫的交辦文字本身也可能包含專案內容，請勿交辦機密資料。
 
-- GPT 由已登入 ChatGPT 的 Windows Codex 桌面版隨附程式或 Linux Codex CLI 處理。每個新代理獨立建立工作階段，續跑沿用同一條連線。原始命令輸出不由外掛直接轉發，模型的公開回覆仍可能引用內容。
+- GPT 由已登入 ChatGPT 的 Windows Codex 桌面版隨附程式或 Linux Codex CLI 處理。每個新代理獨立建立工作階段，續跑時用該代理的 Claude 紀錄建立新連線。原始命令輸出不由外掛直接轉發，模型的公開回覆仍可能引用內容。
 - Gemini 使用原版 [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) 和 Google 登入。外掛將目前目錄傳給官方 CLI 及 ACP 會話，請求終端沙箱。目錄與沙箱不保證所有檔案都完全隔離，專案設定及 hooks 也可能影響執行。Claude 不逐項審查 agy 的工具。面板顯示公開文字和授權請求，沒有完整的指令輸出或原生差異卡。其他 Google 代管的非 Gemini 模型仍使用空白暫存目錄。
 
 ### 本機安裝與驗證
@@ -193,6 +199,6 @@ Windows 使用者請安裝 Node.js，確認 Claude 的 PATH 能找到 `node.exe`
 
 可在空白暫存工作區用 `node test-codex-review.mjs --live` 驗證讀寫與插話。加上 `--review` 改為測試單一輸出文字命令的額外權限審核。兩種測試各使用一次真實 Codex 回合。
 
-執行 `node test-native-stream.mjs` 會用實際 Claude Code 的 Agent 迴圈、模擬供應商及獨立暫存目錄，核對 SDK 的三段子代理訊息是否分時抵達。這項測試不會量測桌面版畫面更新。
+執行 `node test-native-rebuild.mjs` 可驗證子代理程序退出後是否能從 Claude 紀錄重建上下文。執行 `node test-native-stream.mjs` 會用實際 Claude Code 的 Agent 迴圈、模擬供應商及獨立暫存目錄，核對 SDK 的三段子代理訊息是否分時抵達。這項測試不會量測桌面版畫面更新。
 
 設定 `NATIVE_PANEL_LIVE=1` 可用兩家 CLI 各測一次中途回報與指定水果的插話，消耗訂閱額度。測試程式模擬 Claude 的面板投遞事件。另可設定 `LUNA_BACKGROUND_LIVE=1` 或 `GEMINI_BACKGROUND_LIVE=1` 後執行 `node --test native-agents.test.mjs`，測試真實插話與續跑。`AGY_WORKSPACE_LIVE=1` 測試 Helium 在暫存專案執行命令、修改既有檔案、插話及續跑，`AGY_PERMISSION_LIVE=1` 則測試 Default 模式。Claude 端的派工、模式與授權由測試程式模擬。`claude plugin test plugins/native-agents` 可在 Claude 外掛測試引擎驗證派工與回報流程。

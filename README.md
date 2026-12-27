@@ -2,7 +2,7 @@
 
 Run **Codex** and **Google Antigravity** as subagents from Claude Code's native Agent panel. Claude stays in charge of the main conversation. Each external agent uses its own official local runtime and signed-in account.
 
-**Windows + Linux · Experimental · v0.13.4 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
+**Windows + Linux · Experimental · v0.13.5 · MIT**  |  [繁體中文使用說明](plugins/native-agents/README.md)  |  [License](LICENSE)
 
 > [!IMPORTANT]
 > **Set Codex speed before your first Codex task in every new Claude session.** For standard speed, enter `/codex-speed default`. Without a selection, the plugin inherits your Codex settings, which may already enable acceleration.
@@ -138,7 +138,15 @@ For a Gemini workspace check, use a disposable folder with a sample file you cre
 Ask native-extern-subagent:gemini-helium to read ./sample.txt and change only the word DRAFT to READY in that file. Report what changed. No network or other files.
 ```
 
-Type or paste plain text in the running child's panel to send a correction to the same provider session. Only send text you intend to share with that provider. Claude may deliver queued messages at the next progress step. Delivery can be too late if the task has already finished. Verify the change in the next report. You can also ask the coordinator to send a follow-up to the same agent ID. After completion, the plugin keeps the original connection available in the same host session. A new agent gets a separate context. Reloading, closing the host session or releasing idle connections ends that continuity.
+Type or paste plain text in the running child's panel to send a correction to the same provider session. Only send text you intend to share with that provider. Claude may deliver queued messages at the next progress step. Delivery can be too late if the task has already finished. Verify the change in the next report. You can also ask the coordinator to send a follow-up to the same agent ID.
+
+### Cleanup and resuming a completed child
+
+Starting in 0.13.5, completed subagents release their provider processes. Send a follow-up to the **same agent ID in the same Claude session** to resume. The plugin checks the project, model, effort and permissions and opens a fresh connection to the same model. The native task heading includes `由 Claude 紀錄續跑`. Launching a new agent does not share this context.
+
+The plugin reads up to 128 recent rows of that child's [Claude transcript](https://code.claude.com/docs/en/sub-agents#resume-a-subagent). It sends the original provider at most one opening user excerpt and 32 recent public text excerpts, up to about 24,000 characters in total. This uses input quota. The plugin stores routing metadata, including the working directory, without making another transcript in the worktree. Claude manages its own transcript retention.
+
+The previous provider thread ID, internal tool state and private reasoning are not restored. Verify the current workspace before repeating work. Missing history, an unavailable model or a changed workspace or permission mode can prevent resumption. The plugin will not switch to Claude to fill in the answer. Tasks created by earlier versions may lack the required metadata. Finish active work and important follow-ups before updating.
 
 | Command | Purpose |
 | --- | --- |
@@ -151,7 +159,7 @@ Type or paste plain text in the running child's panel to send a correction to th
 | `/native-extern-subagent authorize gemini` | Choose agy Default or Auto for Gemini in this project and session. |
 | `/native-extern-subagent forget gemini` | Clear the Gemini grant only. |
 | `/native-extern-subagent forget` | Clear both grants for future work. Stop active tasks separately. |
-| `/native-extern-subagent release` | Close all idle external sessions. |
+| `/native-extern-subagent release` | Explain automatic worker cleanup. Running tasks are unaffected. |
 
 ## Permissions and data
 
@@ -178,11 +186,14 @@ From the repository root, run the offline checks with Node.js and the Claude Cod
 ```powershell
 node --test native-agents.test.mjs linux-transport.test.mjs
 node test-native-stream.mjs
+node test-native-rebuild.mjs
 claude plugin test plugins/native-agents
 claude plugin validate plugins/native-agents
 claude plugin validate .claude-plugin/marketplace.json
 ```
 
 The stream test runs the real Claude Code Agent loop with a scripted coordinator and simulated provider in a disposable directory. It checks the timing of three child messages in the SDK event stream. It does not measure desktop rendering. Pass the Claude executable path as its first argument if needed.
+
+The rebuild test starts a new local worker and checks that it can read its own earlier public answer from Claude.
 
 The [detailed guide](plugins/native-agents/README.md) explains opt-in live tests. They use real subscription quota. The platform-specific paths, model catalogs and supported host events may change between releases.

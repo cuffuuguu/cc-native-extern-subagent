@@ -57,6 +57,7 @@ test('Background task in plan mode is blocked before any project prompt',async (
 for(const provider of ['codex','gemini'])test(provider+' native SendMessage steers before a queued receive and resumes the same child',async ($,on)=>{
   const agentId='a012345678'
   const gemini=provider==='gemini'
+  on('session.messages',(_,e)=>({value:e.agentId===agentId?[{role:'user',text:'earlier task'},{role:'assistant',text:'prior report'}]:[]}))
   let opens=0,kind='native-extern-subagent:'+(gemini?'gemini-helium':'gpt-luna')
   const sent=[],parts=[],notices=[]
   on('session.append',(_,e,next)=>{if(e.door!=='delivery')notices.push(e);return next(e)})
@@ -122,10 +123,11 @@ for(const provider of ['codex','gemini'])test(provider+' native SendMessage stee
       expect(result.consumed).toBeDefined()
     }
   }
-  expect(opens).toBe(1)
+  expect(opens).toBe(2)
+  expect(sent[2].text).toMatch(/prior report/)
   expect(notices.length).toBe(0)
   if(!gemini)expect(sent.map(m=>m.effort)).toEqual(['high',undefined,'high',undefined])
-  expect(sent.map(m=>m.kind)).toEqual(['prompt','steer','resume','steer'])
+  expect(sent.map(m=>m.kind)).toEqual(['prompt','steer','prompt','steer'])
   expect(parts.filter(p=>p.kind==='tool').map(p=>p.name)).toEqual(['SubagentHandback','SubagentHandback'])
   await $.session.end({sessionId:'test'})
 })
